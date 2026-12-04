@@ -1,0 +1,21 @@
+# Swift Package Manager / Build artifacts
+.build/
+.swiftpm/
+Package.resolved
+
+# Local Vetro runtime data (VMs, disks, ISOs) and app bundles
+.vetro/
+build/
+*.app
+*.app/
+*.iso
+*.img
+*.nvram
+
+# macOS / Editor
+.DS_Store
+*.swp
+*.swo
+*~
+.vscode/
+.idea/

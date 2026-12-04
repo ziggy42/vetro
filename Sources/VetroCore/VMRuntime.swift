@@ -1,0 +1,620 @@
+import Darwin
+import Foundation
+import Observation
+import Virtualization
+
+/// Observable lifecycle controller for a single virtual machine.
+@MainActor
+@Observable
+public final class VMRuntime: NSObject, Identifiable {
+  public let id: UUID
+  public private(set) var config: VMConfig
+  public private(set) var state: VMState = .stopped
+  public private(set) var isShutdownRequested: Bool = false
+  public private(set) var lastError: String?
+  public private(set) var virtualMachine: VZVirtualMachine?
+  public private(set) var serialConsole: SerialConsole?
+  public private(set) var thumbnailData: Data?
+
+  private let store: VMStore
+  private var shutdownHintTask: Task<Void, Never>?
+
+  public var attachedISOName: String? {
+    config.isoPath.map { URL(fileURLWithPath: $0).lastPathComponent }
+  }
+
+  public var ipAddress: String? {
+    guard state == .running || state == .paused,
+      config.security.networkMode == .nat,
+      let mac = config.macAddress
+    else { return nil }
+    return DHCPResolver.ipAddress(forMAC: mac)
+  }
+
+  public init(config: VMConfig, store: VMStore) {
+    self.id = config.id
+    self.config = config
+    self.store = store
+    self.thumbnailData = store.loadThumbnail(for: config.id)
+    super.init()
+  }
+
+  public func makeInfo() -> VMInfo {
+    VMInfo(config: config, state: state, ipAddress: ipAddress)
+  }
+
+  public func start(headless: Bool = false) async throws {
+    guard state == .stopped || state == .error else {
+      throw VetroError.operation(
+        "cannot start VM while in \(state.displayName) state"
+      )
+    }
+
+    var bootConfig = config
+    if store.ejectMissingISOIfNeeded(&bootConfig) { config = bootConfig }
+    lastError = nil
+    clearShutdownRequested()
+    state = .starting
+
+    var console: SerialConsole?
+    do {
+      let created = try SerialConsole()
+      console = created
+      let vzConfig = try VZConfigBuilder.build(
+        for: config,
+        store: store,
+        serialConsole: created,
+        headless: headless
+      )
+      let vm = VZVirtualMachine(configuration: vzConfig)
+      vm.delegate = self
+      serialConsole = created
+      virtualMachine = vm
+      try await vm.start()
+      state = .running
+
+      var updated = config
+      updated.lastStartedAt = Date()
+      config = updated
+      try? store.save(updated)
+    } catch {
+      console?.close()
+      teardown(state: .error, error: error.localizedDescription)
+      throw error
+    }
+  }
+
+  public func pause() async throws {
+    try await transition(from: .running, through: .pausing, to: .paused) {
+      try await $0.pause()
+    }
+  }
+
+  public func resume() async throws {
+    try await transition(from: .paused, through: .resuming, to: .running) {
+      try await $0.resume()
+    }
+  }
+
+  /// Sends a graceful ACPI shutdown request without wedging `state`.
+  public func requestStop() throws {
+    guard let vm = virtualMachine, state == .running else {
+      throw VetroError.operation("VM is not running")
+    }
+    do {
+      try vm.requestStop()
+      isShutdownRequested = true
+      shutdownHintTask?.cancel()
+      shutdownHintTask = Task { @MainActor [weak self] in
+        try? await Task.sleep(for: .seconds(10))
+        guard let self, !Task.isCancelled, self.state == .running else {
+          return
+        }
+        self.isShutdownRequested = false
+      }
+    } catch {
+      clearShutdownRequested()
+      state = mapVZState(vm.state)
+      lastError = error.localizedDescription
+      throw error
+    }
+  }
+
+  /// Immediately powers off the virtual machine.
+  public func forceStop() async throws {
+    clearShutdownRequested()
+    guard let vm = virtualMachine else {
+      teardown(state: .stopped, error: nil)
+      return
+    }
+    state = .stopping
+    do {
+      try await vm.stop()
+      teardown(state: .stopped, error: nil)
+    } catch {
+      state = mapVZState(vm.state)
+      lastError = error.localizedDescription
+      throw error
+    }
+  }
+
+  /// Restarts gracefully (ACPI + grace period), falling back to `forceStop()`.
+  public func restart(gracePeriodSeconds: TimeInterval = 5.0) async throws {
+    if state == .running {
+      try? requestStop()
+      await Self.waitUntilInactive(
+        [self], gracePeriodSeconds: gracePeriodSeconds)
+    }
+    if state.isActive { try await forceStop() }
+    try await start()
+  }
+
+  /// Ejects the attached installer ISO (live via USB controller if running).
+  public func ejectISO() async throws {
+    if let vm = virtualMachine, state == .running || state == .paused {
+      for controller in vm.usbControllers {
+        for device in controller.usbDevices
+        where device is VZUSBMassStorageDevice {
+          try await controller.detach(device: device)
+        }
+      }
+    }
+    var updated = config
+    updated.isoPath = nil
+    try store.save(updated)
+    config = updated
+  }
+
+  /// Updates the VM configuration on disk. Hardware changes require stopped VM.
+  public func updateConfig(_ updated: VMConfig) throws {
+    guard updated.id == id else {
+      throw VetroError.operation("cannot change VM identifier")
+    }
+    var normalized = updated
+    normalized.name = try SecurityValidator.validateVMName(updated.name)
+    normalized.emoji = try SecurityValidator.validateEmoji(updated.emoji)
+    let isoChanged = normalized.isoPath != config.isoPath
+    try SecurityValidator.validateConfig(normalized, validateISO: isoChanged)
+
+    let hardwareChanged =
+      normalized.cpuCount != config.cpuCount
+      || normalized.memoryGiB != config.memoryGiB
+      || normalized.diskSizeGiB != config.diskSizeGiB
+      || normalized.displayWidth != config.displayWidth
+      || normalized.displayHeight != config.displayHeight
+      || normalized.security != config.security || isoChanged
+
+    if hardwareChanged && state.isActive {
+      throw VetroError.operation(
+        "stop the VM before changing hardware or security settings"
+      )
+    }
+    if normalized.diskSizeGiB != config.diskSizeGiB {
+      try DiskImage.resize(
+        at: store.diskURL(for: id),
+        newSizeGiB: normalized.diskSizeGiB
+      )
+    }
+    try store.save(normalized)
+    config = normalized
+  }
+
+  public func saveThumbnail(_ pngData: Data) {
+    thumbnailData = pngData
+    try? store.saveThumbnail(pngData, for: id)
+  }
+
+  public func reconfigureDisplay(width: Int, height: Int) {
+    guard state == .running,
+      let display = virtualMachine?.graphicsDevices.first?.displays.first
+    else { return }
+    let w = clampEven(
+      width,
+      SecurityValidator.minDisplayWidth,
+      SecurityValidator.maxDisplayWidth
+    )
+    let h = clampEven(
+      height,
+      SecurityValidator.minDisplayHeight,
+      SecurityValidator.maxDisplayHeight
+    )
+    if Int(display.sizeInPixels.width) == w
+      && Int(display.sizeInPixels.height) == h
+    {
+      return
+    }
+    try? display.reconfigure(sizeInPixels: CGSize(width: w, height: h))
+  }
+
+  public func diskUsageBytes() -> (logical: Int64, allocated: Int64)? {
+    DiskImage.usageBytes(at: store.diskURL(for: id))
+  }
+
+  // MARK: - Private helpers
+
+  internal static func waitUntilInactive(
+    _ vms: [VMRuntime],
+    gracePeriodSeconds: TimeInterval
+  ) async {
+    guard !vms.isEmpty, gracePeriodSeconds > 0 else { return }
+    let deadline = Date().addingTimeInterval(gracePeriodSeconds)
+    while Date() < deadline && vms.contains(where: { $0.state.isActive }) {
+      try? await Task.sleep(for: .milliseconds(100))
+    }
+  }
+
+  private func transition(
+    from expected: VMState,
+    through mid: VMState,
+    to target: VMState,
+    operation: @MainActor (VZVirtualMachine) async throws -> Void
+  ) async throws {
+    guard state == expected, let vm = virtualMachine else {
+      throw VetroError.operation("VM must be \(expected.rawValue)")
+    }
+    state = mid
+    do {
+      try await operation(vm)
+      state = target
+    } catch {
+      state = mapVZState(vm.state)
+      lastError = error.localizedDescription
+      throw error
+    }
+  }
+
+  private func teardown(state newState: VMState, error: String?) {
+    clearShutdownRequested()
+    serialConsole?.close()
+    serialConsole = nil
+    virtualMachine = nil
+    state = newState
+    if let error { lastError = error }
+  }
+
+  private func clearShutdownRequested() {
+    shutdownHintTask?.cancel()
+    shutdownHintTask = nil
+    isShutdownRequested = false
+  }
+
+  private func clampEven(_ value: Int, _ low: Int, _ high: Int) -> Int {
+    min(max(value, low), high) & ~1
+  }
+
+  private func mapVZState(_ vzState: VZVirtualMachine.State) -> VMState {
+    switch vzState {
+    case .stopped: .stopped
+    case .starting: .starting
+    case .running: .running
+    case .pausing, .saving: .pausing
+    case .paused: .paused
+    case .resuming, .restoring: .resuming
+    case .stopping: .stopping
+    case .error: .error
+    @unknown default: .error
+    }
+  }
+
+  private func handleDidStop(vmID: ObjectIdentifier, errorMessage: String?) {
+    guard let current = virtualMachine, ObjectIdentifier(current) == vmID else {
+      return
+    }
+    teardown(
+      state: errorMessage == nil ? .stopped : .error,
+      error: errorMessage
+    )
+  }
+}
+
+extension VMRuntime: VZVirtualMachineDelegate {
+  nonisolated public func guestDidStop(_ virtualMachine: VZVirtualMachine) {
+    let vmID = ObjectIdentifier(virtualMachine)
+    Task { @MainActor [weak self] in
+      self?.handleDidStop(vmID: vmID, errorMessage: nil)
+    }
+  }
+
+  nonisolated public func virtualMachine(
+    _ virtualMachine: VZVirtualMachine,
+    didStopWithError error: Error
+  ) {
+    let vmID = ObjectIdentifier(virtualMachine)
+    let message = error.localizedDescription
+    Task { @MainActor [weak self] in
+      self?.handleDidStop(vmID: vmID, errorMessage: message)
+    }
+  }
+}
+
+// MARK: - VMManager
+
+/// Top-level observable coordinator for all Vetro virtual machines.
+@MainActor
+@Observable
+public final class VMManager {
+  public let store: VMStore
+  public private(set) var vms: [VMRuntime] = []
+  public private(set) var sleepPausedVMIDs: Set<UUID> = []
+  public var lastError: String?
+
+  private var sleepTask: Task<Void, Never>?
+
+  public var hostResources: HostResources { HostResources.current() }
+
+  public init(store: VMStore = VMStore()) {
+    self.store = store
+    reload()
+  }
+
+  public func reload() {
+    do {
+      let existing = Dictionary(uniqueKeysWithValues: vms.map { ($0.id, $0) })
+      vms = try store.loadAll().map {
+        existing[$0.id] ?? VMRuntime(config: $0, store: store)
+      }
+    } catch {
+      lastError = error.localizedDescription
+    }
+  }
+
+  @discardableResult
+  public func createVM(_ config: VMConfig) throws -> VMRuntime {
+    let runtime = VMRuntime(config: try store.create(config), store: store)
+    vms.append(runtime)
+    return runtime
+  }
+
+  public func updateVM(_ config: VMConfig) throws {
+    guard let runtime = vm(for: config.id) else {
+      throw VetroError.operation("Virtual machine not found: \(config.id)")
+    }
+    try runtime.updateConfig(config)
+  }
+
+  public func deleteVM(id: UUID) async throws {
+    if let runtime = vm(for: id), runtime.state.isActive {
+      try await runtime.forceStop()
+    }
+    try store.delete(id: id)
+    vms.removeAll { $0.id == id }
+  }
+
+  public func vm(for id: UUID) -> VMRuntime? {
+    vms.first { $0.id == id }
+  }
+
+  public func stopAllRunning(gracePeriodSeconds: TimeInterval = 5.0) async {
+    let running = vms.filter { $0.state == .running }
+    for runtime in running { try? runtime.requestStop() }
+    await VMRuntime.waitUntilInactive(
+      running,
+      gracePeriodSeconds: gracePeriodSeconds
+    )
+    for runtime in vms where runtime.state.isActive {
+      try? await runtime.forceStop()
+    }
+  }
+
+  public func handleHostWillSleep() {
+    enqueueSleepOp { await self.pauseRunningForSleep() }
+  }
+
+  public func handleHostDidWake() {
+    enqueueSleepOp { await self.resumeSleepPausedVMs() }
+  }
+
+  public func performHostWillSleep() async {
+    await enqueueSleepOp { await self.pauseRunningForSleep() }.value
+  }
+
+  public func performHostDidWake() async {
+    await enqueueSleepOp { await self.resumeSleepPausedVMs() }.value
+  }
+
+  @discardableResult
+  private func enqueueSleepOp(
+    _ op: @escaping @MainActor () async -> Void
+  ) -> Task<Void, Never> {
+    let previous = sleepTask
+    let task = Task { @MainActor in
+      await previous?.value
+      await op()
+    }
+    sleepTask = task
+    return task
+  }
+
+  private func pauseRunningForSleep() async {
+    let runningIDs = Set(vms.filter { $0.state == .running }.map(\.id))
+    sleepPausedVMIDs.formUnion(runningIDs)
+    for id in runningIDs {
+      guard let runtime = vm(for: id), runtime.state == .running else {
+        continue
+      }
+      do { try await runtime.pause() } catch { sleepPausedVMIDs.remove(id) }
+    }
+  }
+
+  private func resumeSleepPausedVMs() async {
+    let toResume = sleepPausedVMIDs
+    sleepPausedVMIDs.removeAll()
+    for id in toResume {
+      guard let runtime = vm(for: id), runtime.state == .paused else {
+        continue
+      }
+      try? await runtime.resume()
+    }
+  }
+}
+
+// MARK: - DHCPResolver
+
+/// Minimal `/var/db/dhcpd_leases` parser for resolving a NAT VM's guest IP.
+public enum DHCPResolver: Sendable {
+  public static let defaultLeasesPath = "/var/db/dhcpd_leases"
+  private static let maxLeasesBytes = 1_048_576
+
+  public static func ipAddress(
+    forMAC macAddress: String,
+    leasesPath: String = defaultLeasesPath,
+    now: Date = Date()
+  ) -> String? {
+    if let data = try? POSIXIO.readRegularFile(
+      at: leasesPath,
+      maxBytes: maxLeasesBytes,
+      noFollow: false
+    ),
+      let contents = String(data: data, encoding: .utf8),
+      let leased = parseIPAddress(forMAC: macAddress, in: contents, now: now)
+    {
+      return leased
+    }
+    guard leasesPath == defaultLeasesPath else { return nil }
+    return arpIPAddress(forMAC: macAddress)
+  }
+
+  /// Resolves an IPv4 address for `macAddress` from the kernel ARP table
+  /// (handles RFC 4361 DUID guests like Ubuntu Server `systemd-networkd`
+  /// whose `dhcpd_leases` entry uses `hw_address=ff,...`).
+  internal static func arpIPAddress(forMAC macAddress: String) -> String? {
+    var mib: [Int32] = [
+      CTL_NET, PF_ROUTE, 0, AF_INET, NET_RT_FLAGS, RTF_LLINFO,
+    ]
+    for _ in 0..<3 {
+      var size = 0
+      guard sysctl(&mib, 6, nil, &size, nil, 0) == 0, size > 0 else {
+        return nil
+      }
+      size = min(maxLeasesBytes, size + size / 8 + 256)
+      var buf = [UInt8](repeating: 0, count: size)
+      if sysctl(&mib, 6, &buf, &size, nil, 0) == 0 {
+        guard size > 0 else { return nil }
+        return parseARPTable(forMAC: macAddress, in: Data(buf[0..<size]))
+      }
+      if errno != ENOMEM { return nil }
+    }
+    return nil
+  }
+
+  /// Pure parser over a `sysctl(NET_RT_FLAGS, RTF_LLINFO)` routing buffer.
+  internal static func parseARPTable(
+    forMAC macAddress: String,
+    in buffer: Data
+  ) -> String? {
+    guard let targetBytes = parseMACBytes(macAddress) else { return nil }
+    let rtmSize = MemoryLayout<rt_msghdr>.size
+    let sinSize = MemoryLayout<sockaddr_in>.size
+    let sdlHeader = MemoryLayout<sockaddr_dl>.offset(of: \.sdl_data) ?? 8
+    let requiredAddrs = RTA_DST | RTA_GATEWAY
+
+    return buffer.withUnsafeBytes { raw in
+      var offset = 0
+      while offset + rtmSize <= raw.count {
+        let rtm = raw.loadUnaligned(fromByteOffset: offset, as: rt_msghdr.self)
+        let msgLen = Int(rtm.rtm_msglen)
+        guard msgLen >= rtmSize, offset + msgLen <= raw.count else { break }
+        let msgEnd = offset + msgLen
+        defer { offset = msgEnd }
+
+        guard (rtm.rtm_addrs & requiredAddrs) == requiredAddrs else { continue }
+        let saOffset = offset + rtmSize
+        guard saOffset + sinSize <= msgEnd else { continue }
+        let sin = raw.loadUnaligned(
+          fromByteOffset: saOffset,
+          as: sockaddr_in.self
+        )
+        guard sin.sin_family == sa_family_t(AF_INET) else { continue }
+
+        let saLen = Int(sin.sin_len)
+        let step = saLen > 0 ? ((saLen + 3) & ~3) : 4
+        let sdlOffset = saOffset + step
+        guard sdlOffset + sdlHeader <= msgEnd else { continue }
+
+        let sdlLen = Int(raw[sdlOffset])
+        let sdlFamily = raw[sdlOffset + 1]
+        let sdlNLen = Int(raw[sdlOffset + 5])
+        let sdlALen = Int(raw[sdlOffset + 6])
+        let macOffset = sdlOffset + sdlHeader + sdlNLen
+        guard sdlFamily == UInt8(AF_LINK),
+          sdlALen == 6,
+          sdlLen >= sdlHeader + sdlNLen + 6,
+          macOffset + 6 <= min(msgEnd, sdlOffset + sdlLen),
+          (0..<6).allSatisfy({ raw[macOffset + $0] == targetBytes[$0] })
+        else { continue }
+
+        var addr = sin.sin_addr
+        var ipBuf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+        guard inet_ntop(AF_INET, &addr, &ipBuf, socklen_t(ipBuf.count)) != nil
+        else { continue }
+        let ipLen = strnlen(ipBuf, ipBuf.count)
+        let ip = String(
+          decoding: ipBuf[0..<ipLen].map { UInt8(bitPattern: $0) },
+          as: UTF8.self
+        )
+        if isValidIPv4(ip) { return ip }
+      }
+      return nil
+    }
+  }
+
+  public static func parseIPAddress(
+    forMAC macAddress: String,
+    in leasesText: String,
+    now: Date = Date()
+  ) -> String? {
+    guard let targetMAC = normalizeMAC(macAddress) else { return nil }
+    let nowEpoch = UInt64(max(0, now.timeIntervalSince1970))
+    var best: (ip: String, expiry: UInt64)?
+
+    for rawBlock in leasesText.split(separator: "{").dropFirst() {
+      guard let closeIdx = rawBlock.firstIndex(of: "}") else { continue }
+      var fields: [String: String] = [:]
+      for line in rawBlock[..<closeIdx].split(whereSeparator: \.isNewline) {
+        guard let eq = line.firstIndex(of: "=") else { continue }
+        let k = line[..<eq].trimmingCharacters(in: .whitespaces)
+        let v = line[line.index(after: eq)...].trimmingCharacters(
+          in: .whitespaces
+        )
+        fields[k] = v
+      }
+      guard let rawHW = fields["hw_address"],
+        let ip = fields["ip_address"],
+        isValidIPv4(ip)
+      else { continue }
+      let macStr = rawHW.hasPrefix("1,") ? String(rawHW.dropFirst(2)) : rawHW
+      guard normalizeMAC(macStr) == targetMAC else { continue }
+      let expiry = parseLeaseTimestamp(fields["lease"] ?? "")
+      if (expiry == 0 || expiry >= nowEpoch)
+        && (best == nil || expiry >= best!.expiry)
+      {
+        best = (ip, expiry)
+      }
+    }
+    return best?.ip
+  }
+
+  private static func isValidIPv4(_ address: String) -> Bool {
+    var addr = in_addr()
+    return address.withCString { inet_pton(AF_INET, $0, &addr) == 1 }
+  }
+
+  private static func parseMACBytes(_ raw: String) -> [UInt8]? {
+    let parts = raw.split { $0 == ":" || $0 == "," }
+    guard parts.count == 6 else { return nil }
+    let octets = parts.compactMap { UInt8($0, radix: 16) }
+    return octets.count == 6 ? octets : nil
+  }
+
+  private static func normalizeMAC(_ raw: String) -> String? {
+    parseMACBytes(raw)?.map { String(format: "%02x", $0) }.joined(
+      separator: ":")
+  }
+
+  private static func parseLeaseTimestamp(_ raw: String) -> UInt64 {
+    if raw.hasPrefix("0x") || raw.hasPrefix("0X") {
+      return UInt64(raw.dropFirst(2), radix: 16) ?? 0
+    }
+    return UInt64(raw) ?? 0
+  }
+}

@@ -1,0 +1,739 @@
+import Darwin
+import Foundation
+import Testing
+
+@testable import VetroCore
+
+@Suite("IPC & CLI")
+struct IPCAndCLITests {
+  private func makeShortTempDir() throws -> URL {
+    let tag = String(UUID().uuidString.prefix(8))
+    let dir = URL(fileURLWithPath: "/tmp/vt-\(tag)", isDirectory: true)
+    try FileManager.default.createDirectory(
+      at: dir,
+      withIntermediateDirectories: true
+    )
+    return dir
+  }
+
+  @Test
+  @MainActor
+  func ipcListCreateInfoAndDeleteRoundTrip() async throws {
+    let dir = try makeShortTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let isoURL = dir.appendingPathComponent("linux-arm64.iso")
+    try Data(repeating: 0, count: 128).write(to: isoURL)
+
+    let store = VMStore(baseDirectory: dir)
+    let manager = VMManager(store: store)
+    let server = IPCServer(manager: manager)
+    try server.start()
+    defer { server.stop() }
+
+    // Socket file exists with strict 0600 permissions.
+    let attrs = try FileManager.default.attributesOfItem(
+      atPath: store.socketURL.path
+    )
+    #expect((attrs[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+
+    let client = IPCClient(socketURL: store.socketURL)
+    #expect(client.isServerRunning())
+
+    // Initial list is empty.
+    let emptyResp = try await Task.detached {
+      try client.send(IPCRequest(command: .list))
+    }.value
+    #expect(emptyResp.ok)
+    #expect(emptyResp.vms?.isEmpty == true)
+
+    // Create VM over IPC.
+    let params = CreateVMParams(
+      name: "Agent Box",
+      emoji: "🤖",
+      isoPath: isoURL.path,
+      cpuCount: 2,
+      memoryGiB: 2,
+      diskSizeGiB: 10,
+      clipboardSharing: false,
+      networkMode: NetworkMode.none
+    )
+    let createResp = try await Task.detached {
+      try client.send(IPCRequest(command: .create, create: params))
+    }.value
+    #expect(createResp.ok)
+    let created = try #require(createResp.vm)
+    #expect(created.name == "Agent Box")
+    #expect(created.emoji == "🤖")
+    #expect(created.networkMode == .none)
+    #expect(manager.vms.count == 1)
+
+    // Info by case-insensitive name.
+    let infoByName = try await Task.detached {
+      try client.send(IPCRequest(command: .info, identifier: "agent box"))
+    }.value
+    #expect(infoByName.ok)
+    #expect(infoByName.vm?.id == created.id)
+
+    // Info by UUID.
+    let infoByID = try await Task.detached {
+      try client.send(
+        IPCRequest(command: .info, identifier: created.id.uuidString)
+      )
+    }.value
+    #expect(infoByID.ok)
+    #expect(infoByID.vm?.name == "Agent Box")
+
+    // Delete over IPC.
+    let deleteResp = try await Task.detached {
+      try client.send(IPCRequest(command: .delete, identifier: "Agent Box"))
+    }.value
+    #expect(deleteResp.ok)
+    #expect(manager.vms.isEmpty)
+
+    // Stop unlinks socket cleanly.
+    server.stop()
+    #expect(!FileManager.default.fileExists(atPath: store.socketURL.path))
+  }
+
+  @Test
+  @MainActor
+  func ipcCleansUpStaleSocketFile() async throws {
+    let dir = try makeShortTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let store = VMStore(baseDirectory: dir)
+    try store.ensureDirectories()
+
+    // Create a genuine stale AF_UNIX socket file (bound and closed).
+    let staleFD = socket(AF_UNIX, SOCK_STREAM, 0)
+    #expect(staleFD >= 0)
+    var addr = try IPCSocketIO.makeUnixAddress(path: store.socketURL.path)
+    let bound = withUnsafePointer(to: &addr) { ptr in
+      ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+        bind(staleFD, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
+      }
+    }
+    #expect(bound == 0)
+    Darwin.close(staleFD)
+
+    let manager = VMManager(store: store)
+    let server = IPCServer(manager: manager)
+    try server.start()
+    defer { server.stop() }
+
+    let client = IPCClient(socketURL: store.socketURL)
+    let resp = try await Task.detached {
+      try client.send(IPCRequest(command: .list))
+    }.value
+    #expect(resp.ok)
+  }
+
+  @Test
+  @MainActor
+  func ipcRefusesToReplaceNonSocketAtSocketPath() throws {
+    let dir = try makeShortTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let store = VMStore(baseDirectory: dir)
+    try store.ensureDirectories()
+    try Data("precious".utf8).write(to: store.socketURL)
+
+    let manager = VMManager(store: store)
+    let server = IPCServer(manager: manager)
+    #expect(throws: VetroError.self) {
+      try server.start()
+    }
+    // Existing non-socket file must remain untouched.
+    #expect(try Data(contentsOf: store.socketURL) == Data("precious".utf8))
+  }
+
+  @Test func ipcTotalDeadlineDefeatsSlowloris() throws {
+    var pair: [Int32] = [-1, -1]
+    #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+    let readerFD = pair[0]
+    let writerFD = pair[1]
+    defer {
+      Darwin.close(readerFD)
+      Darwin.close(writerFD)
+    }
+
+    // Drip 1 byte every 250ms (well below a per-read 5s timeout, but exceeding
+    // the 1-second total wall-clock deadline).
+    let writerDone = DispatchSemaphore(value: 0)
+    DispatchQueue.global().async {
+      var byte: UInt8 = 0x7B  // '{'
+      for _ in 0..<8 {
+        _ = Darwin.write(writerFD, &byte, 1)
+        usleep(250_000)
+      }
+      writerDone.signal()
+    }
+
+    #expect(throws: VetroError.self) {
+      _ = try IPCSocketIO.readLineWithRemainder(
+        fd: readerFD,
+        maxBytes: 1_024,
+        timeoutSeconds: 1
+      )
+    }
+    _ = writerDone.wait(timeout: .now() + 3)
+  }
+
+  @Test
+  @MainActor
+  func ipcRejectsUnauthorizedPeerUID() async throws {
+    let dir = try makeShortTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let store = VMStore(baseDirectory: dir)
+    let manager = VMManager(store: store)
+    let server = IPCServer(
+      manager: manager,
+      socketURL: store.socketURL,
+      peerValidator: { _ in false }
+    )
+    try server.start()
+    defer { server.stop() }
+
+    let client = IPCClient(socketURL: store.socketURL)
+    do {
+      let resp = try await Task.detached {
+        try client.send(IPCRequest(command: .list))
+      }.value
+      #expect(!resp.ok)
+      #expect(resp.error?.contains("unauthorized") == true)
+    } catch VetroError.ipcError(let message) {
+      // Server may reject and close the socket before the client finishes
+      // writing its request, yielding Broken pipe / Connection reset / EOF.
+      let expectedClose =
+        message.contains("Broken pipe")
+        || message.contains("Connection reset")
+        || message.contains("closed")
+      #expect(expectedClose, "Unexpected IPC error: \(message)")
+    }
+  }
+
+  @Test
+  @MainActor
+  func ipcRejectsOversizedPayload() async throws {
+    let dir = try makeShortTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let store = VMStore(baseDirectory: dir)
+    let manager = VMManager(store: store)
+    let server = IPCServer(
+      manager: manager,
+      socketURL: store.socketURL,
+      maxPayloadBytes: 128
+    )
+    try server.start()
+    defer { server.stop() }
+
+    let huge = CreateVMParams(
+      name: String(repeating: "a", count: 256),
+      isoPath: "/tmp/test.iso"
+    )
+    let client = IPCClient(socketURL: store.socketURL)
+    let resp = try await Task.detached {
+      try client.send(IPCRequest(command: .create, create: huge))
+    }.value
+    #expect(!resp.ok)
+    #expect(resp.error?.contains("exceeds maximum size") == true)
+
+    // Server remains healthy for subsequent valid requests.
+    let okResp = try await Task.detached {
+      try client.send(IPCRequest(command: .list))
+    }.value
+    #expect(okResp.ok)
+  }
+
+  @Test
+  @MainActor
+  func resolveVMRejectsAmbiguousNames() throws {
+    let dir = try makeShortTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let store = VMStore(baseDirectory: dir)
+    let manager = VMManager(store: store)
+    let first = try manager.createVM(VMConfig.makeDefault(name: "Box"))
+    let second = try manager.createVM(VMConfig.makeDefault(name: "Box"))
+
+    #expect(throws: VetroError.ambiguousVMName("Box")) {
+      _ = try VMStore.resolveVM(identifier: "Box", in: manager.vms)
+    }
+    let resolvedFirst = try VMStore.resolveVM(
+      identifier: first.id.uuidString,
+      in: manager.vms
+    )
+    #expect(resolvedFirst.id == first.id)
+    let resolvedSecond = try VMStore.resolveVM(
+      identifier: second.id.uuidString,
+      in: manager.vms
+    )
+    #expect(resolvedSecond.id == second.id)
+  }
+
+  @Test
+  @MainActor
+  func resolveVMByUniqueEmojiAndRejectsDuplicateEmoji() throws {
+    let dir = try makeShortTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let store = VMStore(baseDirectory: dir)
+    let manager = VMManager(store: store)
+    let fox = try manager.createVM(
+      VMConfig.makeDefault(name: "Browser", emoji: "🦊")
+    )
+    _ = try manager.createVM(
+      VMConfig.makeDefault(name: "Linux A", emoji: "🐧")
+    )
+    _ = try manager.createVM(
+      VMConfig.makeDefault(name: "Linux B", emoji: "🐧")
+    )
+
+    let resolvedFox = try VMStore.resolveVM(identifier: "🦊", in: manager.vms)
+    #expect(resolvedFox.id == fox.id)
+
+    let configs = try store.loadAll()
+    let resolvedFoxConfig = try VMStore.resolveConfig(
+      identifier: "🦊",
+      in: configs
+    )
+    #expect(resolvedFoxConfig.id == fox.id)
+
+    #expect(throws: VetroError.ambiguousVMName("🐧")) {
+      _ = try VMStore.resolveVM(identifier: "🐧", in: manager.vms)
+    }
+    #expect(throws: VetroError.ambiguousVMName("🐧")) {
+      _ = try VMStore.resolveConfig(identifier: "🐧", in: configs)
+    }
+  }
+
+  @Test func cliParserParsesAllSubcommandsAndFlags() throws {
+    #expect(
+      try CLIParser.parse([]) == CLIInvocation(command: .help, json: false))
+    #expect(
+      try CLIParser.parse(["--help"])
+        == CLIInvocation(command: .help, json: false)
+    )
+    #expect(
+      try CLIParser.parse(["list", "--json"])
+        == CLIInvocation(command: .list, json: true)
+    )
+    #expect(
+      try CLIParser.parse(["--json", "info", "Ubuntu"])
+        == CLIInvocation(command: .info(identifier: "Ubuntu"), json: true)
+    )
+    #expect(
+      try CLIParser.parse(["start", "Ubuntu"])
+        == CLIInvocation(command: .start(identifier: "Ubuntu"), json: false)
+    )
+    #expect(
+      try CLIParser.parse(["run", "Ubuntu"])
+        == CLIInvocation(
+          command: .run(identifier: "Ubuntu", headless: false),
+          json: false
+        )
+    )
+    #expect(
+      try CLIParser.parse(["run", "Ubuntu", "--headless"])
+        == CLIInvocation(
+          command: .run(identifier: "Ubuntu", headless: true),
+          json: false
+        )
+    )
+    #expect(
+      try CLIParser.parse(["shell", "🐧"])
+        == CLIInvocation(command: .shell(identifier: "🐧"), json: false)
+    )
+    #expect(
+      try CLIParser.parse(["shell", "--help"])
+        == CLIInvocation(command: .shellHelp, json: false)
+    )
+    #expect(
+      try CLIParser.parse(["help", "shell"])
+        == CLIInvocation(command: .shellHelp, json: false)
+    )
+    #expect(CLIParser.shellUsageText.contains("serial-getty@hvc0"))
+    #expect(
+      try CLIParser.parse(["pause", "Ubuntu"])
+        == CLIInvocation(command: .pause(identifier: "Ubuntu"), json: false)
+    )
+    #expect(
+      try CLIParser.parse(["resume", "Ubuntu"])
+        == CLIInvocation(command: .resume(identifier: "Ubuntu"), json: false)
+    )
+    #expect(
+      try CLIParser.parse(["stop", "Ubuntu", "--force"])
+        == CLIInvocation(
+          command: .stop(identifier: "Ubuntu", force: true),
+          json: false
+        )
+    )
+    #expect(
+      try CLIParser.parse(["delete", "Ubuntu", "--yes", "--json"])
+        == CLIInvocation(
+          command: .delete(identifier: "Ubuntu", confirmed: true),
+          json: true
+        )
+    )
+
+    let created = try CLIParser.parse([
+      "create", "Dev",
+      "--iso", "/tmp/ubuntu.iso",
+      "--emoji", "🛠️",
+      "--cpus", "6",
+      "--memory", "8",
+      "--disk", "60",
+      "--offline",
+      "--clipboard",
+      "--json",
+    ])
+    #expect(created.json)
+    #expect(
+      created.command
+        == .create(
+          CreateVMParams(
+            name: "Dev",
+            emoji: "🛠️",
+            isoPath: "/tmp/ubuntu.iso",
+            cpuCount: 6,
+            memoryGiB: 8,
+            diskSizeGiB: 60,
+            clipboardSharing: true,
+            networkMode: NetworkMode.none
+          )
+        )
+    )
+
+    // Usage errors.
+    #expect(throws: CLIUsageError.self) {
+      _ = try CLIParser.parse(["create", "MissingISO"])
+    }
+    #expect(throws: CLIUsageError.self) {
+      _ = try CLIParser.parse([
+        "create", "Bad", "--iso", "/a.iso", "--cpus", "x",
+      ])
+    }
+    #expect(throws: CLIUsageError.self) {
+      _ = try CLIParser.parse(["bogus"])
+    }
+    #expect(throws: CLIUsageError.self) {
+      _ = try CLIParser.parse(["shell"])
+    }
+  }
+
+  @Test func dhcpResolverParsesLeasesAndNormalizedMACs() {
+    let now = Date(timeIntervalSince1970: 1_750_000_000)
+    let leases = """
+      {
+      \tname=old-ubuntu
+      \tip_address=192.168.64.2
+      \thw_address=1,2,a4,b,c0,1,2
+      \tlease=0x684e0000
+      }
+      {
+      \tname=ubuntu-active
+      \tip_address=192.168.64.9
+      \thw_address=1,2,a4,b,c0,1,2
+      \tlease=0x68600000
+      }
+      {
+      \tname=colon-format
+      \tip_address=192.168.64.12
+      \thw_address=1,0a:b:0c:d:0e:f
+      \tlease=0x68600000
+      }
+      {
+      \tname=expired
+      \tip_address=192.168.64.99
+      \thw_address=1,aa,bb,cc,dd,ee,ff
+      \tlease=0x50000000
+      }
+      {
+      \tname=bad-ip
+      \tip_address=192.168.64.2;evil
+      \thw_address=1,cc,dd,ee,ff,00,11
+      \tlease=0x68600000
+      }
+      """
+
+    // Picks latest non-expired lease and normalizes stripped leading zeroes.
+    #expect(
+      DHCPResolver.parseIPAddress(
+        forMAC: "02:A4:0B:C0:01:02",
+        in: leases,
+        now: now
+      ) == "192.168.64.9"
+    )
+    // Handles colon-delimited macOS hw_address format too.
+    #expect(
+      DHCPResolver.parseIPAddress(
+        forMAC: "0a:0b:0c:0d:0e:0f",
+        in: leases,
+        now: now
+      ) == "192.168.64.12"
+    )
+    // Rejects invalid IPv4 strings, expired leases, and missing MACs.
+    #expect(
+      DHCPResolver.parseIPAddress(
+        forMAC: "cc:dd:ee:ff:00:11",
+        in: leases,
+        now: now
+      ) == nil
+    )
+    #expect(
+      DHCPResolver.parseIPAddress(
+        forMAC: "aa:bb:cc:dd:ee:ff",
+        in: leases,
+        now: now
+      ) == nil
+    )
+    #expect(
+      DHCPResolver.parseIPAddress(
+        forMAC: "11:22:33:44:55:66",
+        in: leases,
+        now: now
+      ) == nil
+    )
+  }
+
+  @Test func dhcpResolverParsesARPTableAndRejectsMalformedBuffers() {
+    func makeARPEntry(ip: String, ifName: String, mac: [UInt8]) -> Data {
+      var sin = sockaddr_in()
+      sin.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+      sin.sin_family = sa_family_t(AF_INET)
+      _ = ip.withCString { inet_pton(AF_INET, $0, &sin.sin_addr) }
+
+      let nameBytes = Array(ifName.utf8)
+      let sdlHeader = MemoryLayout<sockaddr_dl>.offset(of: \.sdl_data) ?? 8
+      let sdlLen = sdlHeader + nameBytes.count + mac.count
+      var sdlBytes = [UInt8](repeating: 0, count: (sdlLen + 3) & ~3)
+      sdlBytes[0] = UInt8(sdlLen)
+      sdlBytes[1] = UInt8(AF_LINK)
+      sdlBytes[5] = UInt8(nameBytes.count)
+      sdlBytes[6] = UInt8(mac.count)
+      for (i, b) in nameBytes.enumerated() { sdlBytes[sdlHeader + i] = b }
+      for (i, b) in mac.enumerated() {
+        sdlBytes[sdlHeader + nameBytes.count + i] = b
+      }
+
+      let sinStep = (MemoryLayout<sockaddr_in>.size + 3) & ~3
+      let totalLen = MemoryLayout<rt_msghdr>.size + sinStep + sdlBytes.count
+      var rtm = rt_msghdr()
+      rtm.rtm_msglen = UInt16(totalLen)
+      rtm.rtm_addrs = RTA_DST | RTA_GATEWAY
+
+      var out = Data()
+      withUnsafeBytes(of: &rtm) { out.append(contentsOf: $0) }
+      withUnsafeBytes(of: &sin) { out.append(contentsOf: $0) }
+      if sinStep > MemoryLayout<sockaddr_in>.size {
+        out.append(
+          contentsOf: [UInt8](
+            repeating: 0,
+            count: sinStep - MemoryLayout<sockaddr_in>.size
+          )
+        )
+      }
+      out.append(contentsOf: sdlBytes)
+      return out
+    }
+
+    var table = Data()
+    table.append(
+      makeARPEntry(
+        ip: "192.168.64.2",
+        ifName: "bridge100",
+        mac: [0x02, 0x11, 0x22, 0x33, 0x44, 0x55]
+      )
+    )
+    table.append(
+      makeARPEntry(
+        ip: "192.168.64.9",
+        ifName: "bridge100",
+        mac: [0xBA, 0x0B, 0xEA, 0x31, 0xCE, 0x94]
+      )
+    )
+
+    #expect(
+      DHCPResolver.parseARPTable(forMAC: "ba:0b:ea:31:ce:94", in: table)
+        == "192.168.64.9"
+    )
+    #expect(
+      DHCPResolver.parseARPTable(forMAC: "02:11:22:33:44:55", in: table)
+        == "192.168.64.2"
+    )
+    #expect(
+      DHCPResolver.parseARPTable(forMAC: "ff:ee:dd:cc:bb:aa", in: table) == nil
+    )
+
+    // Truncated or zero-length routing headers must fail safely without traps.
+    #expect(
+      DHCPResolver.parseARPTable(
+        forMAC: "ba:0b:ea:31:ce:94",
+        in: Data([0x00, 0x00, 0x01, 0x02])
+      ) == nil
+    )
+    #expect(
+      DHCPResolver.parseARPTable(
+        forMAC: "ba:0b:ea:31:ce:94",
+        in: table.prefix(MemoryLayout<rt_msghdr>.size + 8)
+      ) == nil
+    )
+  }
+
+  @Test func serialConsoleEnforces0600PermissionsAndExclusiveReservation()
+    throws
+  {
+    let console = try SerialConsole()
+    defer { console.close() }
+
+    // Slave PTY device must be restricted to 0600 (owner read/write only).
+    let attrs = try FileManager.default.attributesOfItem(
+      atPath: console.slavePath
+    )
+    #expect((attrs[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+
+    try console.reserveClient()
+    do {
+      try console.reserveClient()
+      Issue.record("expected duplicate console reservation to throw")
+    } catch let error as VetroError {
+      #expect(!error.localizedDescription.contains("IPC error:"))
+    }
+    console.releaseReservation()
+    try console.reserveClient()
+    console.releaseReservation()
+  }
+
+  @Test
+  @MainActor
+  func ipcOpenConsoleServerErrorDoesNotPrefixIPCError() async throws {
+    let dir = try makeShortTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let store = VMStore(baseDirectory: dir)
+    let manager = VMManager(store: store)
+    let server = IPCServer(manager: manager)
+    try server.start()
+    defer { server.stop() }
+
+    let client = IPCClient(socketURL: store.socketURL)
+    do {
+      let (fd, _, _) = try await Task.detached {
+        try client.openConsole(identifier: "nonexistent")
+      }.value
+      Darwin.close(fd)
+      Issue.record("expected openConsole to fail for nonexistent machine")
+    } catch let error as VetroError {
+      let msg = error.localizedDescription
+      #expect(msg.contains("nonexistent"))
+      #expect(!msg.contains("IPC error:"))
+    }
+  }
+
+  @Test func serialConsoleStreamsBufferedOutputAndHandshakeRemainder() throws {
+    let console = try SerialConsole()
+    defer { console.close() }
+
+    // Write guest output before any client attaches so it lands in recentOutput.
+    let expectedBanner = Data("ubuntu login: ".utf8)
+    console.writeGuestTestOutput(expectedBanner)
+    usleep(50_000)
+
+    var pair: [Int32] = [-1, -1]
+    #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+    let serverSide = pair[0]
+    let clientSide = pair[1]
+    defer { Darwin.close(clientSide) }
+
+    // Simulate server sending JSON handshake line while console is reserved
+    // (before activating bridgeReservedClient -> zero interleaving!).
+    try console.reserveClient()
+    let handshake = try IPCSocketIO.makeEncoder().encode(
+      IPCResponse(ok: true, message: "Connected")
+    )
+    try IPCSocketIO.writeLine(fd: serverSide, data: handshake)
+
+    let bridgeDone = DispatchSemaphore(value: 0)
+    DispatchQueue.global().async {
+      console.bridgeReservedClient(fd: serverSide)
+      Darwin.close(serverSide)
+      bridgeDone.signal()
+    }
+
+    // Wait briefly so buffered output coalesces behind the JSON line in kernel
+    // buffer, then verify readLineWithRemainder preserves every byte cleanly.
+    usleep(50_000)
+    let (line, remainder) = try IPCSocketIO.readLineWithRemainder(
+      fd: clientSide,
+      maxBytes: IPCConstants.maxPayloadBytes
+    )
+    let decoded = try IPCSocketIO.makeDecoder().decode(
+      IPCResponse.self,
+      from: line
+    )
+    #expect(decoded.ok)
+
+    var received = remainder
+    if received.count < expectedBanner.count {
+      var buf = [UInt8](repeating: 0, count: 256)
+      let n = buf.withUnsafeMutableBytes { raw -> Int in
+        guard let base = raw.baseAddress else { return -1 }
+        return Darwin.read(clientSide, base, raw.count)
+      }
+      if n > 0 {
+        received.append(contentsOf: buf[0..<n])
+      }
+    }
+    #expect(String(decoding: received, as: UTF8.self) == "ubuntu login: ")
+
+    // Close client side and confirm bridge exits cleanly through drain barrier.
+    _ = Darwin.shutdown(clientSide, SHUT_RDWR)
+    #expect(bridgeDone.wait(timeout: .now() + 2) == .success)
+  }
+
+  @Test func terminalSanitizerStripsDangerousEscapesAndPreservesUTF8() {
+    var sanitizer = TerminalOutputSanitizer()
+
+    // Preserves normal SGR colors, cursor controls, and UTF-8 emoji whose
+    // continuation bytes include 0x9F and 0x90 (🐧 = F0 9F 90 A7).
+    let safeInput = Array(
+      "\u{1B}[32m🐧 Ubuntu Café\u{1B}[0m\r\n\u{1B}[2J\u{1B}[H".utf8
+    )
+    #expect(sanitizer.sanitize(safeInput) == safeInput)
+
+    // Strips OSC 52 (BEL and ST terminated), OSC 1337, DCS, APC, XTWINOPS,
+    // and ENQ even when split across arbitrary chunk boundaries.
+    let attackParts: [[UInt8]] = [
+      Array("hi\u{05}".utf8),
+      Array("\u{1B}]52;c;cHdu".utf8),
+      Array("ZWQ=\u{07}mid".utf8),
+      Array("\u{1B}]52;c;?\u{1B}\\".utf8),
+      Array("\u{1B}]1337;SetUserVar=x=1\u{07}".utf8),
+      Array("\u{1B}P$q\"q\u{1B}\\".utf8),
+      Array("\u{1B}_Gf=32;AAAA\u{1B}\\".utf8),
+      Array("\u{1B}[21t".utf8),
+      Array("bye".utf8),
+    ]
+    var output: [UInt8] = []
+    for part in attackParts {
+      output.append(contentsOf: sanitizer.sanitize(part))
+    }
+    #expect(String(decoding: output, as: UTF8.self) == "himidbye")
+
+    // Strips raw C1 OSC (0x9D ... 0x9C) outside UTF-8 sequences, C1-after-ESC
+    // bypass ([0x1B, 0x9D, ...]), C1-inside-CSI, and DECID (ESC Z).
+    let c1Attack: [UInt8] = [0x41, 0x9D, 0x35, 0x32, 0x3B, 0x9C, 0x42]
+    #expect(
+      String(decoding: sanitizer.sanitize(c1Attack), as: UTF8.self) == "AB"
+    )
+    let escC1Bypass: [UInt8] =
+      [0x41, 0x1B, 0x9D] + Array("52;c;cHduZWQ=\u{07}".utf8) + [0x1B, 0x5A]
+      + [0x1B, 0x5B, 0x31, 0x9D] + Array("52;c;?\u{07}".utf8) + [0x43]
+    #expect(
+      String(decoding: sanitizer.sanitize(escC1Bypass), as: UTF8.self) == "AC"
+    )
+  }
+}

@@ -1,0 +1,135 @@
+import Foundation
+
+/// Stateful streaming sanitizer for untrusted guest serial console output.
+///
+/// Strips dangerous terminal escape sequences (OSC 52/1337, DCS, APC, PM, SOS,
+/// CSI XTWINOPS `...t`, DECID, and ENQ) across chunk boundaries while
+/// preserving valid UTF-8 and standard SGR/cursor/screen CSI sequences.
+public struct TerminalOutputSanitizer: Sendable {
+  private static let maxCSIBufferBytes = 64
+  private static let maxSkippedStringBytes = 64 * 1_024
+
+  private enum State: Sendable {
+    case normal
+    case escape
+    case csi([UInt8])
+    case skipString(sawEsc: Bool, skipped: Int)
+  }
+
+  private var state: State = .normal
+  private var utf8Remaining = 0
+
+  public init() {}
+
+  public mutating func sanitize(_ input: [UInt8]) -> [UInt8] {
+    var out: [UInt8] = []
+    out.reserveCapacity(input.count)
+    for byte in input {
+      switch state {
+      case .normal: handleNormal(byte, into: &out)
+      case .escape: handleEscape(byte, into: &out)
+      case .csi(var buf): handleCSI(byte, buffer: &buf, into: &out)
+      case .skipString(let sawEsc, let skipped):
+        handleSkipString(byte, sawEsc: sawEsc, skipped: skipped)
+      }
+    }
+    return out
+  }
+
+  private static func isC1StringIntroducer(_ byte: UInt8) -> Bool {
+    byte == 0x90 || byte == 0x98 || byte == 0x9D || byte == 0x9E || byte == 0x9F
+  }
+
+  private mutating func handleNormal(_ byte: UInt8, into out: inout [UInt8]) {
+    if utf8Remaining > 0 {
+      if (byte & 0xC0) == 0x80 {
+        out.append(byte)
+        utf8Remaining -= 1
+        return
+      }
+      utf8Remaining = 0
+    }
+
+    switch byte {
+    case 0x1B:
+      state = .escape
+    case 0x05, 0x9C:  // ENQ, stray C1 ST
+      break
+    case 0xC2...0xDF:
+      utf8Remaining = 1
+      out.append(byte)
+    case 0xE0...0xEF:
+      utf8Remaining = 2
+      out.append(byte)
+    case 0xF0...0xF4:
+      utf8Remaining = 3
+      out.append(byte)
+    case 0x9B:
+      state = .csi([])
+    case let b where Self.isC1StringIntroducer(b):
+      state = .skipString(sawEsc: false, skipped: 0)
+    default:
+      out.append(byte)
+    }
+  }
+
+  private mutating func handleEscape(_ byte: UInt8, into out: inout [UInt8]) {
+    switch byte {
+    case 0x5B, 0x9B:
+      state = .csi([])
+    case 0x5D, 0x50, 0x5F, 0x5E, 0x58, 0x90, 0x98, 0x9D, 0x9E, 0x9F:
+      state = .skipString(sawEsc: false, skipped: 0)
+    case 0x9C, 0x5A, 0x05:  // C1 ST, DECID (`ESC Z`), ENQ
+      state = .normal
+    case 0x1B:
+      state = .escape
+    default:
+      state = .normal
+      out.append(0x1B)
+      out.append(byte)
+    }
+  }
+
+  private mutating func handleCSI(
+    _ byte: UInt8,
+    buffer: inout [UInt8],
+    into out: inout [UInt8]
+  ) {
+    switch byte {
+    case 0x20...0x3F:
+      if buffer.count < Self.maxCSIBufferBytes {
+        buffer.append(byte)
+        state = .csi(buffer)
+      } else {
+        state = .normal
+      }
+    case 0x40...0x7E:
+      state = .normal
+      if byte == 0x74 { return }  // Drop XTWINOPS (`CSI ... t`)
+      out.append(contentsOf: [0x1B, 0x5B])
+      out.append(contentsOf: buffer)
+      out.append(byte)
+    case 0x1B:
+      state = .escape
+    case 0x9B:
+      state = .csi([])
+    case let b where Self.isC1StringIntroducer(b):
+      state = .skipString(sawEsc: false, skipped: 0)
+    default:
+      state = .normal
+    }
+  }
+
+  private mutating func handleSkipString(
+    _ byte: UInt8,
+    sawEsc: Bool,
+    skipped: Int
+  ) {
+    let terminated =
+      (sawEsc && byte == 0x5C) || byte == 0x07 || byte == 0x9C || byte == 0x18
+      || byte == 0x1A || skipped >= Self.maxSkippedStringBytes
+    state =
+      terminated
+      ? .normal : .skipString(sawEsc: byte == 0x1B, skipped: skipped + 1)
+  }
+}

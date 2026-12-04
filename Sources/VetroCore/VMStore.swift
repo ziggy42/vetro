@@ -1,0 +1,398 @@
+import Darwin
+import Foundation
+import Virtualization
+
+/// On-disk storage for Vetro VMs, configs, disks, and thumbnails.
+public final class VMStore: Sendable {
+  public let baseDirectory: URL
+  public let vmsDirectory: URL
+
+  private static let maxConfigBytes = 1_048_576
+  private static let maxThumbnailBytes = 16 * 1_048_576
+
+  public static func makeEncoder(pretty: Bool = false) -> JSONEncoder {
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .iso8601
+    encoder.outputFormatting =
+      pretty ? [.prettyPrinted, .sortedKeys] : [.sortedKeys]
+    return encoder
+  }
+
+  public static func makeDecoder() -> JSONDecoder {
+    let decoder = JSONDecoder()
+    decoder.dateDecodingStrategy = .iso8601
+    return decoder
+  }
+
+  public static var defaultBaseDirectory: URL {
+    if let dir = ProcessInfo.processInfo.environment["VETRO_DATA_DIR"],
+      !dir.isEmpty
+    {
+      return URL(fileURLWithPath: dir, isDirectory: true)
+    }
+
+    let fm = FileManager.default
+    let bundleURL = Bundle.main.bundleURL
+    if bundleURL.pathExtension == "app" {
+      let parent = bundleURL.deletingLastPathComponent()
+      let grand = parent.deletingLastPathComponent()
+      let root =
+        (parent.lastPathComponent == "build" && isProjectRoot(grand))
+        ? grand : parent
+      return root.appending(path: ".vetro", directoryHint: .isDirectory)
+    }
+
+    let cwdVetro = URL(
+      fileURLWithPath: fm.currentDirectoryPath,
+      isDirectory: true
+    ).appending(path: ".vetro", directoryHint: .isDirectory)
+    if fm.fileExists(atPath: cwdVetro.path) { return cwdVetro }
+
+    if let exec = Bundle.main.executableURL?.resolvingSymlinksInPath() {
+      let dir = exec.deletingLastPathComponent()
+      let parent = dir.deletingLastPathComponent()
+      if dir.lastPathComponent == "build" && isProjectRoot(parent) {
+        return parent.appending(path: ".vetro", directoryHint: .isDirectory)
+      }
+    }
+    return cwdVetro
+  }
+
+  public init(baseDirectory: URL = VMStore.defaultBaseDirectory) {
+    self.baseDirectory = baseDirectory
+    self.vmsDirectory = baseDirectory.appending(
+      path: "vms",
+      directoryHint: .isDirectory
+    )
+  }
+
+  public var socketURL: URL {
+    baseDirectory.appending(path: "vetro.sock", directoryHint: .notDirectory)
+  }
+
+  @MainActor
+  public static func resolveVM(
+    identifier: String,
+    in vms: [VMRuntime]
+  ) throws -> VMRuntime {
+    try resolve(
+      identifier,
+      in: vms,
+      id: \.id,
+      name: { $0.config.name },
+      emoji: { $0.config.emoji }
+    )
+  }
+
+  public static func resolveConfig(
+    identifier: String,
+    in configs: [VMConfig]
+  ) throws -> VMConfig {
+    try resolve(identifier, in: configs, id: \.id, name: \.name, emoji: \.emoji)
+  }
+
+  public func ensureDirectories() throws {
+    try ensurePrivateDirectory(at: baseDirectory)
+    try ensurePrivateDirectory(at: vmsDirectory)
+  }
+
+  public func vmDirectory(for id: UUID) -> URL {
+    vmsDirectory.appending(path: id.uuidString, directoryHint: .isDirectory)
+  }
+
+  public func configURL(for id: UUID) -> URL { vmFile(id, "config.json") }
+  public func diskURL(for id: UUID) -> URL { vmFile(id, "disk.img") }
+  public func nvramURL(for id: UUID) -> URL { vmFile(id, "nvram.bin") }
+  public func thumbnailURL(for id: UUID) -> URL { vmFile(id, "thumbnail.png") }
+
+  /// Auto-ejects a saved ISO if its file no longer exists on disk.
+  @discardableResult
+  public func ejectMissingISOIfNeeded(_ config: inout VMConfig) -> Bool {
+    guard let isoPath = config.isoPath,
+      !FileManager.default.fileExists(atPath: isoPath)
+    else { return false }
+    let name = URL(fileURLWithPath: isoPath).lastPathComponent
+    fputs(
+      "[Vetro] Auto-ejected missing ISO '\(name)' for '\(config.name)'\n",
+      stderr
+    )
+    config.isoPath = nil
+    try? save(config)
+    return true
+  }
+
+  /// Creates a new VM directory (0700), sparse disk image, and atomic config.
+  @discardableResult
+  public func create(_ input: VMConfig) throws -> VMConfig {
+    try ensureDirectories()
+
+    var config = input
+    config.name = try SecurityValidator.validateVMName(config.name)
+    config.emoji = try SecurityValidator.validateEmoji(config.emoji)
+    config.createdAt = truncSec(config.createdAt)
+    config.lastStartedAt = config.lastStartedAt.map(truncSec)
+    config.machineIdentifierData =
+      config.machineIdentifierData
+      ?? VZGenericMachineIdentifier().dataRepresentation
+    config.macAddress =
+      config.macAddress ?? VZMACAddress.randomLocallyAdministered().string
+    try SecurityValidator.validateConfig(config, validateISO: true)
+
+    let dir = vmDirectory(for: config.id)
+    let fm = FileManager.default
+    guard !fm.fileExists(atPath: dir.path) else {
+      throw VetroError.operation("Virtual machine already exists: \(config.id)")
+    }
+
+    try ensurePrivateDirectory(at: dir)
+    do {
+      try DiskImage.createSparse(
+        at: diskURL(for: config.id),
+        sizeGiB: config.diskSizeGiB
+      )
+      try save(config)
+    } catch {
+      try? fm.removeItem(at: dir)
+      throw error
+    }
+    return config
+  }
+
+  /// Atomically writes a VM configuration with 0600 permissions.
+  public func save(_ config: VMConfig) throws {
+    try SecurityValidator.validateConfig(config)
+    try ensurePrivateDirectory(at: vmDirectory(for: config.id))
+    let data = try wrap("encode config") {
+      try Self.makeEncoder(pretty: true).encode(config)
+    }
+    try atomicWritePrivate(data, to: configURL(for: config.id))
+  }
+
+  /// Loads a single VM configuration by UUID.
+  public func load(id: UUID) throws -> VMConfig {
+    let target = configURL(for: id)
+    var st = stat()
+    guard lstat(target.path, &st) == 0 else {
+      throw VetroError.operation("Virtual machine not found: \(id)")
+    }
+    var config = try wrap("load config for \(id)") {
+      let data = try POSIXIO.readRegularFile(
+        at: target.path,
+        maxBytes: Self.maxConfigBytes
+      )
+      return try Self.makeDecoder().decode(VMConfig.self, from: data)
+    }
+    ejectMissingISOIfNeeded(&config)
+    return config
+  }
+
+  /// Loads all stored VM configurations sorted by creation time.
+  public func loadAll() throws -> [VMConfig] {
+    try ensureDirectories()
+    let entries = try wrap("list VMs directory") {
+      try FileManager.default.contentsOfDirectory(
+        at: vmsDirectory,
+        includingPropertiesForKeys: [.isDirectoryKey],
+        options: [.skipsHiddenFiles]
+      )
+    }
+    return entries.compactMap {
+      UUID(uuidString: $0.lastPathComponent).flatMap { try? load(id: $0) }
+    }.sorted { $0.createdAt < $1.createdAt }
+  }
+
+  /// Permanently removes a VM directory and all its disk/NVRAM files.
+  public func delete(id: UUID) throws {
+    let dir = vmDirectory(for: id)
+    guard FileManager.default.fileExists(atPath: dir.path) else {
+      throw VetroError.operation("Virtual machine not found: \(id)")
+    }
+    try wrap("delete VM \(id)") { try FileManager.default.removeItem(at: dir) }
+  }
+
+  /// Atomically saves a PNG thumbnail preview for a VM with 0600 permissions.
+  public func saveThumbnail(_ pngData: Data, for id: UUID) throws {
+    let dir = vmDirectory(for: id)
+    guard FileManager.default.fileExists(atPath: dir.path) else {
+      throw VetroError.operation("Virtual machine not found: \(id)")
+    }
+    try ensurePrivateDirectory(at: dir)
+    try atomicWritePrivate(pngData, to: thumbnailURL(for: id))
+  }
+
+  /// Loads the saved PNG thumbnail for a VM, if present.
+  public func loadThumbnail(for id: UUID) -> Data? {
+    try? POSIXIO.readRegularFile(
+      at: thumbnailURL(for: id).path,
+      maxBytes: Self.maxThumbnailBytes
+    )
+  }
+
+  // MARK: - Private helpers
+
+  private func vmFile(_ id: UUID, _ name: String) -> URL {
+    vmDirectory(for: id).appending(path: name, directoryHint: .notDirectory)
+  }
+
+  private static func isProjectRoot(_ url: URL) -> Bool {
+    let fm = FileManager.default
+    return fm.fileExists(atPath: url.appending(path: "Package.swift").path)
+      || fm.fileExists(atPath: url.appending(path: ".vetro").path)
+  }
+
+  private func truncSec(_ d: Date) -> Date {
+    Date(
+      timeIntervalSinceReferenceDate: floor(d.timeIntervalSinceReferenceDate))
+  }
+
+  private func wrap<T>(_ label: String, _ body: () throws -> T) throws -> T {
+    do { return try body() } catch let e as VetroError { throw e } catch {
+      throw VetroError.operation(
+        "failed to \(label): \(error.localizedDescription)")
+    }
+  }
+
+  private static func resolve<T>(
+    _ identifier: String,
+    in items: [T],
+    id: (T) -> UUID,
+    name: (T) -> String,
+    emoji: (T) -> String
+  ) throws -> T {
+    let q = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !q.isEmpty else {
+      throw VetroError.operation("No virtual machine matches '\(identifier)'")
+    }
+    if let uuid = UUID(uuidString: q),
+      let m = items.first(where: { id($0) == uuid })
+    {
+      return m
+    }
+    func unique(_ p: (T) -> Bool) throws -> T? {
+      let matches = items.filter(p)
+      if matches.count > 1 { throw VetroError.ambiguousVMName(q) }
+      return matches.first
+    }
+    let lowered = q.lowercased()
+    if let m = try unique({ name($0).lowercased() == lowered })
+      ?? unique({ emoji($0) == q })
+    {
+      return m
+    }
+    throw VetroError.operation("No virtual machine matches '\(q)'")
+  }
+
+  private func ensurePrivateDirectory(at url: URL) throws {
+    let path = url.path
+    var info = stat()
+    if lstat(path, &info) != 0 {
+      try POSIXIO.check(errno == ENOENT, "inspect \(path)")
+      try wrap("create \(path)") {
+        try FileManager.default.createDirectory(
+          at: url,
+          withIntermediateDirectories: true,
+          attributes: [.posixPermissions: 0o700]
+        )
+      }
+      try POSIXIO.check(lstat(path, &info) == 0, "stat \(path)")
+    }
+    guard (info.st_mode & S_IFMT) == S_IFDIR else {
+      throw VetroError.operation("refusing non-directory/symlink at \(path)")
+    }
+    guard info.st_uid == geteuid() else {
+      throw VetroError.operation("directory \(path) not owned by current user")
+    }
+    try POSIXIO.check(chmod(path, S_IRWXU) == 0, "chmod 0700 \(path)")
+  }
+
+  private func atomicWritePrivate(_ data: Data, to target: URL) throws {
+    let tmp = target.deletingLastPathComponent()
+      .appending(path: ".\(target.lastPathComponent).tmp-\(UUID().uuidString)")
+      .path
+    let fd = open(
+      tmp,
+      O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+      S_IRUSR | S_IWUSR
+    )
+    try POSIXIO.check(fd >= 0, "create temp file")
+
+    var done = false
+    var closed = false
+    defer {
+      if !closed { close(fd) }
+      if !done { unlink(tmp) }
+    }
+
+    try POSIXIO.check(fchmod(fd, S_IRUSR | S_IWUSR) == 0, "fchmod 0600")
+    let writeErr = POSIXIO.writeAll(fd: fd, data)
+    try POSIXIO.check(writeErr == 0, "write file", code: writeErr)
+    _ = fsync(fd)
+    closed = true
+    try POSIXIO.check(close(fd) == 0, "close temp file")
+    try POSIXIO.check(rename(tmp, target.path) == 0, "rename temp file")
+    done = true
+  }
+}
+
+// MARK: - Sparse Raw Disk Images
+
+/// Sparse raw disk image creation and inspection.
+public enum DiskImage: Sendable {
+  public static let bytesPerGiB: Int64 = 1_073_741_824
+
+  public static func createSparse(at url: URL, sizeGiB: Int) throws {
+    let byteSize = try validatedBytes(sizeGiB)
+    let path = url.path
+    let fd = open(
+      path,
+      O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+      S_IRUSR | S_IWUSR
+    )
+    try POSIXIO.check(fd >= 0, "create disk image")
+    var ok = false
+    defer {
+      close(fd)
+      if !ok { unlink(path) }
+    }
+    try POSIXIO.check(fchmod(fd, S_IRUSR | S_IWUSR) == 0, "chmod disk 0600")
+    try POSIXIO.check(ftruncate(fd, byteSize) == 0, "size sparse disk")
+    ok = true
+  }
+
+  public static func resize(at url: URL, newSizeGiB: Int) throws {
+    let targetBytes = try validatedBytes(newSizeGiB)
+    let fd = open(url.path, O_RDWR | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+    try POSIXIO.check(fd >= 0, "open disk image")
+    defer { close(fd) }
+
+    var info = stat()
+    try POSIXIO.check(fstat(fd, &info) == 0, "stat disk image")
+    guard (info.st_mode & S_IFMT) == S_IFREG else {
+      throw VetroError.operation("disk image path is not a regular file")
+    }
+    guard targetBytes >= info.st_size else {
+      throw VetroError.operation("shrinking a disk image is not supported")
+    }
+    if targetBytes > info.st_size {
+      try POSIXIO.check(ftruncate(fd, targetBytes) == 0, "resize disk image")
+    }
+  }
+
+  public static func usageBytes(
+    at url: URL
+  ) -> (logical: Int64, allocated: Int64)? {
+    var info = stat()
+    guard stat(url.path, &info) == 0 else { return nil }
+    return (Int64(info.st_size), Int64(info.st_blocks) * 512)
+  }
+
+  private static func validatedBytes(_ sizeGiB: Int) throws -> off_t {
+    guard
+      (SecurityValidator.minDiskSizeGiB...SecurityValidator.maxDiskSizeGiB)
+        .contains(sizeGiB)
+    else {
+      throw VetroError.validation("disk size \(sizeGiB) GiB outside range")
+    }
+    return off_t(Int64(sizeGiB) * bytesPerGiB)
+  }
+}
