@@ -251,6 +251,9 @@ struct VetroCommands: Commands {
   @FocusedValue(\.vetroActions) private var actions
 
   var body: some Commands {
+    CommandGroup(replacing: .appInfo) {
+      Button("About Vetro", action: showAboutPanel)
+    }
     CommandGroup(replacing: .newItem) {
       Button("New Machine…") { actions?.newMachine() }
         .keyboardShortcut("n", modifiers: .command)
@@ -265,6 +268,40 @@ struct VetroCommands: Commands {
         .keyboardShortcut("0", modifiers: .command)
         .disabled(!(actions?.isInConsole ?? false))
     }
+  }
+
+  @MainActor
+  private func showAboutPanel() {
+    NSApplication.shared.orderFrontStandardAboutPanel(
+      options: [.credits: aboutCredits()]
+    )
+  }
+
+  private func aboutCredits() -> NSAttributedString {
+    let style = NSMutableParagraphStyle()
+    style.alignment = .center
+    let base: [NSAttributedString.Key: Any] = [
+      .font: NSFont.systemFont(ofSize: 11.5),
+      .foregroundColor: NSColor.secondaryLabelColor,
+      .paragraphStyle: style,
+    ]
+    let credits = NSMutableAttributedString()
+    let links = [
+      ("GitHub", "https://github.com/ziggy42/vetro"),
+      (
+        "Apache 2.0 License",
+        "https://github.com/ziggy42/vetro/blob/main/LICENSE"
+      ),
+    ]
+    for (index, (title, url)) in links.enumerated() {
+      if index > 0 {
+        credits.append(NSAttributedString(string: "  ·  ", attributes: base))
+      }
+      var attrs = base
+      attrs[.link] = URL(string: url)
+      credits.append(NSAttributedString(string: title, attributes: attrs))
+    }
+    return credits
   }
 }
 
