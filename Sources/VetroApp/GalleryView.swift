@@ -30,6 +30,46 @@ private struct NewMachineToolbarButton: View {
   }
 }
 
+/// Isolated empty-state stage holding hover state locally so pointer movement
+/// never invalidates GalleryView's toolbar or window titlebar chrome.
+private struct EmptyGalleryStageView: View {
+  let size: CGSize
+  @State private var pointer: CGPoint = .zero
+
+  var body: some View {
+    VStack(spacing: 14) {
+      OpticalGlassTileView(pointer: pointer)
+      VStack(spacing: 5) {
+        Text("No machines yet")
+          .font(.system(size: 16, weight: .medium))
+        Text("Create your first machine with ⌘N")
+          .font(.system(size: 13))
+          .foregroundStyle(.secondary)
+      }
+    }
+    .offset(y: -14)
+    .padding(28)
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .contentShape(Rectangle())
+    .onContinuousHover(coordinateSpace: .local) { phase in
+      switch phase {
+      case .active(let loc):
+        let nx = max(-1, min(1, (loc.x / max(1, size.width)) * 2 - 1))
+        let ny = max(-1, min(1, (loc.y / max(1, size.height)) * 2 - 1))
+        withAnimation(
+          .interactiveSpring(response: 0.28, dampingFraction: 0.82)
+        ) {
+          pointer = CGPoint(x: nx, y: ny)
+        }
+      case .ended:
+        withAnimation(.spring(response: 0.55, dampingFraction: 0.78)) {
+          pointer = .zero
+        }
+      }
+    }
+  }
+}
+
 /// Adaptive Optical Glass VM gallery scaling seamlessly from 0 to N VMs.
 struct GalleryView: View {
   let manager: VMManager
@@ -48,13 +88,22 @@ struct GalleryView: View {
       }
       .frame(width: proxy.size.width, height: proxy.size.height)
     }
-    .navigationTitle("Vetro")
+    .navigationTitle("")
     .toolbarBackground(VetroTheme.canvasBackground, for: .windowToolbar)
     .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
     .toolbar {
-      ToolbarItem(placement: .automatic) { Spacer() }
-      ToolbarItem(placement: .primaryAction) {
-        NewMachineToolbarButton(action: onCreateNew)
+      if #available(macOS 26.0, *) {
+        ToolbarItem(placement: .automatic) { Spacer() }
+          .sharedBackgroundVisibility(.hidden)
+        ToolbarItem(placement: .primaryAction) {
+          NewMachineToolbarButton(action: onCreateNew)
+        }
+        .sharedBackgroundVisibility(.hidden)
+      } else {
+        ToolbarItem(placement: .automatic) { Spacer() }
+        ToolbarItem(placement: .primaryAction) {
+          NewMachineToolbarButton(action: onCreateNew)
+        }
       }
     }
   }
@@ -65,27 +114,12 @@ struct GalleryView: View {
   private func content(in size: CGSize) -> some View {
     let vms = manager.vms
     switch vms.count {
-    case 0: emptyStateView
+    case 0: EmptyGalleryStageView(size: size)
     case 1: heroLayout(vm: vms[0], size: size)
     case 2: splitLayout(vms: vms, size: size)
     case 3, 4: showcaseGridLayout(vms: vms, size: size)
     default: multiColumnGridLayout(vms: vms)
     }
-  }
-
-  private var emptyStateView: some View {
-    VStack(spacing: 16) {
-      OpticalGlassTileView()
-      VStack(spacing: 5) {
-        Text("No machines yet")
-          .font(.system(size: 16, weight: .medium))
-        Text("Create your first machine with ⌘N")
-          .font(.system(size: 13))
-          .foregroundStyle(.secondary)
-      }
-    }
-    .offset(y: -16)
-    .padding(28)
   }
 
   private func centeredStage<Content: View>(

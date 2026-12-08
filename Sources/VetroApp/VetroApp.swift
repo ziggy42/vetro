@@ -156,8 +156,12 @@ private struct MainWindowConfigurator: NSViewRepresentable {
   }
 
   func updateNSView(_ nsView: NSView, context: Context) {
-    DispatchQueue.main.async {
-      apply(to: nsView.window, coordinator: context.coordinator)
+    if let window = nsView.window {
+      apply(to: window, coordinator: context.coordinator)
+    } else {
+      DispatchQueue.main.async {
+        apply(to: nsView.window, coordinator: context.coordinator)
+      }
     }
   }
 
@@ -194,11 +198,16 @@ private struct MainWindowConfigurator: NSViewRepresentable {
         \.titleVisibility,
         options: [.new]
       ) { [weak coordinator] _, _ in
-        Task { @MainActor in
+        let enforce = { @MainActor in
           guard let coordinator, let win = coordinator.observedWindow,
             win.titleVisibility != coordinator.desiredTitleVisibility
           else { return }
           win.titleVisibility = coordinator.desiredTitleVisibility
+        }
+        if Thread.isMainThread {
+          MainActor.assumeIsolated(enforce)
+        } else {
+          Task { @MainActor in enforce() }
         }
       }
     }

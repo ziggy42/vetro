@@ -11,7 +11,7 @@ Vetro's aesthetic draws from precision optics (Leica, Braun, blown glass) and mo
 1. **Almost Invisible Until Light Hits an Edge**: Surfaces stay quiet and achromatic; hierarchy comes from subtle tonal separation, crisp dual shadows, and hairline specular rims rather than heavy borders or hard divider lines.
 2. **One Continuous Canvas (Gallery)**: The Gallery window is a single uninterrupted surface from the top edge under the traffic lights to the bottom edge — no harsh horizontal divider slicing off the toolbar.
 3. **One Shape Law**: **Containers are concentric rounded rectangles. Floating chrome actions are circles & capsules. Form sheets use pure native macOS system controls.**
-4. **Color Means Something**: 98% of the UI is calm optical neutral. System accent blue signals primary action/focus; green signals running; amber signals paused/transitioning states and Settings security notices; the whisper-thin optical prism dispersion is reserved *exclusively* for the App Icon and Empty State Glass Tile.
+4. **Color Means Something**: 98% of the UI is calm optical neutral. System accent blue signals primary action/focus; green signals running; amber signals paused/transitioning states and Settings security notices; cool-crystal optical refraction is reserved *exclusively* for the App Icon and Empty State Sliding Panes.
 
 ---
 
@@ -35,7 +35,7 @@ Rather than placing `#FFFFFF` cards onto a `#FFFFFF` window (which forces harsh 
 | `accent.primary` | Primary CTA (`+ New Machine`, `Open`), native switches, focus | System `.accentColor` (`#0071E3`) | System `.accentColor` (`#0A84FF`) |
 | `semantic.running` | Live running status dot | `Color.green` | `Color.green` |
 | `semantic.caution` | Paused/transitioning status dots & Settings security notices *only* | `Color.orange` | `Color.orange` |
-| `brand.prism` | *Reserved solely for App Icon & Empty State Glass Tile* | Cyan `#0EA5E9` · Iris `#8B5CF6` · Gold `#F59E0B` @ 35–55% | Cyan `#38BDF8` · Iris `#A78BFA` · Peach `#FDBA74` @ 45–65% |
+| `brand.crystal` | *Reserved solely for App Icon & Empty State Sliding Panes* | Ice `#E0F2FE` · Sky `#38BDF8` · Slate `#94A3B8` | Ice `#BAE6FD` · Sky `#38BDF8` · Slate `#455064` |
 
 ### Curated Optical-Neutral Unbooted Placeholders
 Replace random HSV UUID rainbow gradients with a curated 4-step neutral optical wash (varying gently by VM UUID hash so adjacent unbooted cards feel quietly distinct without ever breaking the 98%-neutral palette):
@@ -121,17 +121,11 @@ Keep every view to at most 3–4 clear sizes:
 
 - **Still by Default (`0%` idle CPU)**: Gallery, Console chrome, Cards, and Settings sheets remain completely still at rest.
 - **Tactile Feedback**: `.spring(response: 0.24, dampingFraction: 0.85)` for card hover lift (`scale 1.008`), press feedback, and layout transitions.
-- **Earned Ambient Motion (Single Signature Moment)**: Only the Empty State **Optical Glass Tile** runs a throttled `1/24s` `TimelineView` skylight drift — automatically paused whenever the window is inactive or `accessibilityReduceMotion` is enabled.
+- **Hover-Only Interactive Optics (`0%` idle CPU)**: The Empty State **Sliding Panes** graphic (`OpticalGlassTileView`) stays completely still at rest and responds smoothly to mouse hover across the empty canvas with opposite depth parallax, subtle `±4°` 3D tilt, skylight bloom tracking, and live frosted Snell's Law overlap refraction — disabled automatically under `accessibilityReduceMotion`.
 
 ---
 
-## 7. App Icon Direction (3 Concepts)
+## 7. App Icon & Empty State — Sliding Panes
 
-All 3 concepts obey macOS squircle geometry, read cleanly down to `16×16` Finder size, and belong unmistakably to Vetro's **Optical Glass** system:
-
-1. **Concept 1 — "Optical Slab"** *(Direct sibling to the Empty State)*:
-   - Deep obsidian-slate macOS squircle hosting a bold (~70% width) precision-beveled isometric optical glass slab with strong top/side facet contrast, diagonal light sheen, razor-thin cyan/iris/gold edge dispersion, and soft caustic glow underneath.
-2. **Concept 2 — "Daylight Pane"** *(Sculpted Apple first-party optical craft)*:
-   - Bright pearl-porcelain macOS squircle holding a deeply sculpted, elevated architectural glass pane with crisp beveled facets, a clean diagonal refraction light fold, and a refined prismatic bottom edge so it reads as solid precision glass (never a flat white sheet).
-3. **Concept 3 — "Nested Glass"** *(Abstract containment metaphor)*:
-   - Deep smoked sapphire-slate squircle containing two concentric continuous glass panes — an outer beveled crystal frame enclosing a purely abstract, OS-agnostic luminous `16:10` inner optical viewport pane (zero fake dots or logos).
+- **App Icon (`Resources/AppIcon.png`)**: Deep obsidian-slate macOS squircle framing two overlapping `16:10` architectural glass panes — a rear satin smoked-slate pane behind a translucent cool-crystal front pane with frosted Snell's Law overlap, top-left skylight catchlight, double-bevel rim, and soft exterior caustic glow.
+- **Empty State (`OpticalGlassTileView.swift`)**: Bare, squircle-free lockup of the same two `16:10` overlapping panes floating directly on `surface.canvas`, adapting natively to Light (`#F4F5F7`, daylight silver-slate + frosted ice) and Dark (`#14161A`, satin smoked-slate + cool crystal) modes and naturally foreshadowing the `16:10` VM cards that fill the Gallery.
