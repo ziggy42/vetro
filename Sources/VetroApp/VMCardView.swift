@@ -2,74 +2,46 @@ import AppKit
 import SwiftUI
 import VetroCore
 
-/// Visual density tier for a VM card obeying concentric radii (outer = inner + inset).
-enum VMCardTier {
-  case hero, split, grid
-
-  var outerCornerRadius: CGFloat { self == .hero ? 20 : 16 }
-  var previewCornerRadius: CGFloat { self == .hero ? 12 : 10 }
-  var bezelInset: CGFloat { self == .hero ? 8 : 6 }
-
-  var emojiBadgeSize: CGFloat {
-    switch self {
-    case .hero: return 36
-    case .split: return 32
-    case .grid: return 28
-    }
-  }
-
-  var titleFont: Font {
-    switch self {
-    case .hero: return .system(size: 20, weight: .semibold)
-    case .split: return .system(size: 16.5, weight: .semibold)
-    case .grid: return .system(size: 14.5, weight: .semibold)
-    }
-  }
-}
-
 /// User actions originating from a VM card.
 enum VMCardAction {
   case open, pause, resume, shutDown, forceStop, settings
 }
 
-/// Minimal Optical Glass VM card with concentric preview and 2-line footer:
-/// Line 1: Emoji + VM name + primary capsule action + circular overflow menu.
+/// Minimal Optical Glass VM card with concentric 16/6/10 radii and 2-line footer:
+/// Line 1: Bare emoji + VM name + prominent blue action capsule + overflow menu.
 /// Line 2: Calm status (+ opted-in exceptions in secondary text).
 struct VMCardView: View {
   let vm: VMRuntime
-  let tier: VMCardTier
-  var fixedPreviewHeight: CGFloat? = nil
   let onAction: (VMRuntime, VMCardAction) -> Void
 
   @Environment(\.colorScheme) private var colorScheme
 
   var body: some View {
     VStack(spacing: 0) {
-      previewArea.padding([.top, .horizontal], tier.bezelInset)
+      previewArea.padding([.top, .horizontal], 6)
       footerArea
     }
-    .vetroGlassCard(cornerRadius: tier.outerCornerRadius)
+    .vetroGlassCard(cornerRadius: 16)
     .contextMenu { menuItems }
   }
 
   // MARK: - Preview Area
 
+  private static let previewHeight: CGFloat = 198
+
   private var previewArea: some View {
-    let shape = RoundedRectangle(
-      cornerRadius: tier.previewCornerRadius,
-      style: .continuous
-    )
-    return
-      previewContent
+    let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+    let rimColor =
+      colorScheme == .dark
+      ? Color.white.opacity(0.07)
+      : Color.black.opacity(0.05)
+    return Color.clear
       .frame(maxWidth: .infinity)
-      .frame(height: fixedPreviewHeight)
-      .aspectRatio(
-        fixedPreviewHeight == nil ? 16.0 / 10.0 : nil,
-        contentMode: .fill
-      )
+      .frame(height: Self.previewHeight)
+      .overlay { previewContent }
       .clipped()
       .clipShape(shape)
-      .overlay(shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75))
+      .overlay(shape.strokeBorder(rimColor, lineWidth: 0.75))
       .contentShape(shape)
       .onTapGesture { onAction(vm, .open) }
   }
@@ -79,7 +51,7 @@ struct VMCardView: View {
     if let data = vm.thumbnailData, let nsImage = NSImage(data: data) {
       Image(nsImage: nsImage)
         .resizable()
-        .aspectRatio(contentMode: .fill)
+        .scaledToFill()
         .saturation(vm.state == .paused ? 0.42 : 1.0)
         .opacity(
           vm.state == .running ? 1.0 : (vm.state == .paused ? 0.84 : 0.88)
@@ -94,17 +66,17 @@ struct VMCardView: View {
           startPoint: .topLeading,
           endPoint: .bottomTrailing
         )
-        VStack(spacing: tier == .hero ? 10 : 6) {
-          Text(vm.config.emoji).font(.system(size: tier == .hero ? 52 : 34))
-          if let isoName = vm.attachedISOName {
-            Text(isoName)
-              .font(tier == .hero ? .callout : .caption)
-              .foregroundStyle(.secondary)
-              .lineLimit(1)
-              .truncationMode(.middle)
-              .padding(.horizontal, 20)
-          }
-        }
+        LinearGradient(
+          stops: [
+            .init(
+              color: .white.opacity(colorScheme == .dark ? 0.045 : 0.28),
+              location: 0.0
+            ),
+            .init(color: .clear, location: 0.65),
+          ],
+          startPoint: .topLeading,
+          endPoint: .bottomTrailing
+        )
       }
     }
   }
@@ -112,69 +84,64 @@ struct VMCardView: View {
   // MARK: - Two-Line Footer
 
   private var footerArea: some View {
-    VStack(alignment: .leading, spacing: tier == .hero ? 10 : 8) {
-      HStack(spacing: tier == .hero ? 12 : 8) {
+    VStack(alignment: .leading, spacing: 6) {
+      HStack(spacing: 7) {
         Text(vm.config.emoji)
-          .font(.system(size: tier.emojiBadgeSize * 0.58))
-          .frame(width: tier.emojiBadgeSize, height: tier.emojiBadgeSize)
-          .background(
-            Color.primary.opacity(0.055),
-            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-          )
+          .font(.system(size: 17))
 
         Text(vm.config.name)
-          .font(tier.titleFont)
+          .font(.system(size: 14.5, weight: .semibold))
           .lineLimit(1)
           .truncationMode(.tail)
 
         Spacer(minLength: 6)
 
-        if tier == .hero {
-          Button(
-            primaryActionLabel,
-            systemImage: vm.state == .running ? "macwindow" : "play.fill"
-          ) { onAction(vm, .open) }
-          .buttonStyle(.borderedProminent)
-          .buttonBorderShape(.capsule)
-          .controlSize(.regular)
-          .disabled(vm.state.isTransitioning)
-        } else {
-          Button {
-            onAction(vm, .open)
-          } label: {
-            Text(compactActionLabel).font(.caption.weight(.semibold))
-          }
-          .buttonStyle(.bordered)
-          .buttonBorderShape(.capsule)
-          .controlSize(.small)
-          .disabled(vm.state.isTransitioning)
-        }
+        primaryActionButton
 
         Menu {
           menuItems
         } label: {
           Image(systemName: "ellipsis")
-            .font(.system(size: 12.5, weight: .semibold))
-            .frame(width: 26, height: 26)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .frame(width: 24, height: 24)
             .background(Color.primary.opacity(0.06), in: Circle())
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .frame(width: 26, height: 26)
+        .frame(width: 24, height: 24)
         .help("Machine actions")
       }
+      .frame(height: 24)
 
       HStack(spacing: 6) {
         StatusDot(state: vm.state)
         Text(statusLineText)
-          .font(.system(size: 13))
+          .font(.system(size: 12.5))
           .foregroundStyle(.secondary)
           .lineLimit(1)
           .truncationMode(.tail)
       }
     }
-    .padding(.horizontal, tier == .hero ? 16 : 12)
-    .padding(.vertical, tier == .hero ? 14 : 11)
+    .padding(.horizontal, 12)
+    .padding(.vertical, 10.5)
+  }
+
+  @ViewBuilder
+  private var primaryActionButton: some View {
+    Group {
+      if vm.state == .running || vm.state.isTransitioning {
+        Button(primaryActionLabel) { onAction(vm, .open) }
+      } else {
+        Button(primaryActionLabel, systemImage: "play.fill") {
+          onAction(vm, .open)
+        }
+      }
+    }
+    .buttonStyle(.borderedProminent)
+    .buttonBorderShape(.capsule)
+    .controlSize(.small)
+    .disabled(vm.state.isTransitioning)
   }
 
   /// Displays human status plus only opted-in security/network exceptions.
@@ -218,9 +185,5 @@ struct VMCardView: View {
     case .stopping: return "Stopping…"
     default: return "Start"
     }
-  }
-
-  private var compactActionLabel: String {
-    vm.state == .running ? "Open" : (vm.state == .paused ? "Resume" : "Start")
   }
 }

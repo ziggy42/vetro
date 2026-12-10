@@ -43,8 +43,8 @@ Replace random HSV UUID rainbow gradients with a curated 4-step neutral optical 
 - **Dark Mode**: Smoked Slate (`#191D24 → #12151B`), Deep Graphite (`#1C1E24 → #13151A`), Cool Charcoal (`#171C23 → #10141A`), Obsidian Mist (`#1B1D22 → #131418`).
 
 ### Elevation & Shadow Scale
-- **Resting Card**: Light `black @ 7%, radius 14, y 5` + tight contact `black @ 4%, radius 2, y 1` · Dark `black @ 34%, radius 18, y 8`.
-- **Hovered Card**: Light `black @ 11%, radius 22, y 9` · Dark `black @ 48%, radius 26, y 12`.
+- **Resting Card**: Light `black @ 6%, radius 10, y 3` + tight contact `black @ 3%, radius 2, y 1` · Dark `black @ 28%, radius 14, y 6` (`white @ 10% → 5%` rim).
+- **Card Restraint**: Cards remain completely still on hover (zero hover lift/scale animations).
 
 ---
 
@@ -84,20 +84,18 @@ Vetro separates its two window roles cleanly (supporting multi-window + native m
 - Use **100% native macOS system controls** (`FormStyle(.grouped)`, standard system push buttons for `Cancel`, `Choose ISO…`, `Create & Start`) so primary and secondary sheet actions never clash in border geometry.
 
 ### Containers (Concentric Continuous Rounded Rectangles)
-Every nested container obeys `innerRadius = outerRadius - inset` with `style: .continuous`:
+Every nested container obeys `innerRadius = outerRadius - inset` with `style: .continuous`, arranged in a single unified top-left `LazyVGrid` (fixed `328 pt` card columns, `20 pt` gutters, `28 pt` horizontal padding, `1080 × 700 pt` default window):
 
 | Element | Outer Radius | Inset / Padding | Inner Radius |
 | --- | --- | --- | --- |
-| **Hero VM Card (1 VM)** | `20 pt` | `8 pt` bezel | `12 pt` (`16:10` preview) |
-| **Split / Grid VM Card (2+ VMs)** | `16 pt` | `6 pt` bezel | `10 pt` (`16:10` preview) |
+| **VM Card (Unified Grid)** | `16 pt` | `6 pt` bezel | `10 pt` (`16:10` preview) |
 | **Grouped Sheet Well** | `12 pt` | `12–16 pt` | — |
-| **Emoji Badge** | `8 pt` | — | — |
 
 ### Spacing & Card Footer Restraint
 Strict `4 pt` base grid (`4 / 8 / 12 / 16 / 20 / 24 / 32 / 48 pt`).
-Card footer stays strictly **at most 2 lines** below the `16:10` preview:
-- **Line 1**: Emoji + VM Name + trailing `Open` / `Start` capsule & circular `⋯`.
-- **Line 2**: Calm status dot/text + opted-in exception labels in `text.secondary` (`Shared folder`, `Offline`, `Mic on`) + trailing native `Clipboard` switch (no competing orange pill hues, no CPU/RAM/disk/NAT spec clutter).
+Card footer stays strictly **at most 2 lines** below the `16:10` preview (unbooted cards show a calm Optical Glass recessed screen with no duplicate emoji or raw `.iso` filename):
+- **Line 1**: Bare single emoji + VM Name + prominent blue `▶ Start` / `Open` capsule & circular `⋯`.
+- **Line 2**: Calm status dot/text + opted-in exception labels in `text.secondary` (`Clipboard on`, `Shared folder`, `Offline`, `Mic on`).
 
 ---
 
@@ -108,12 +106,10 @@ Keep every view to at most 3–4 clear sizes:
 | Role | Style | Size / Weight | Color |
 | --- | --- | --- | --- |
 | Window / Console Title | `.headline` | `14.5 pt` Semibold | `text.primary` |
-| Hero Card Title (1 VM) | `.title2` | `20 pt` Semibold | `text.primary` |
-| Split Card Title (2 VMs) | `.title3` | `16.5 pt` Semibold | `text.primary` |
-| Grid Card Title (3+ VMs) | `.headline` | `14.5 pt` Semibold | `text.primary` |
+| VM Card Title | `.headline` | `14.5 pt` Semibold | `text.primary` |
 | Empty State Title | `.title3` | `16 pt` Medium | `text.primary` |
-| Card Line 2 / Form Body | `.subheadline` | `13 pt` Regular | `text.secondary` |
-| Hover Pill / Console Pointer Hint | `.caption` | `12 pt` Medium | High-contrast over `surface.overlay` |
+| Card Line 2 / Form Body | `.subheadline` | `12.5–13 pt` Regular | `text.secondary` |
+| Console Pointer Hint | `.caption` | `12 pt` Medium | High-contrast over `surface.overlay` |
 
 ---
 

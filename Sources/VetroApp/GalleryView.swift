@@ -70,21 +70,63 @@ private struct EmptyGalleryStageView: View {
   }
 }
 
-/// Adaptive Optical Glass VM gallery scaling seamlessly from 0 to N VMs.
+/// Unified Optical Glass VM gallery with a consistent top-left adaptive grid.
 struct GalleryView: View {
   let manager: VMManager
   let onCardAction: (VMRuntime, VMCardAction) -> Void
   let onCreateNew: () -> Void
 
+  private static let cardWidth: CGFloat = 328
+  private static let gridSpacing: CGFloat = 20
+  private static let horizontalPadding: CGFloat = 28
+
   var body: some View {
     GeometryReader { proxy in
+      let availableWidth = max(
+        0,
+        proxy.size.width - Self.horizontalPadding * 2
+      )
+      let columnCount = max(
+        1,
+        Int(
+          (availableWidth + Self.gridSpacing)
+            / (Self.cardWidth + Self.gridSpacing)
+        )
+      )
+      let columns = Array(
+        repeating: GridItem(
+          .fixed(Self.cardWidth),
+          spacing: Self.gridSpacing,
+          alignment: .top
+        ),
+        count: columnCount
+      )
+
       ZStack {
         VetroTheme.canvasBackground.ignoresSafeArea()
-        content(in: proxy.size)
+        if manager.vms.isEmpty {
+          EmptyGalleryStageView(size: proxy.size)
+        } else {
+          ScrollView {
+            LazyVGrid(
+              columns: columns,
+              alignment: .leading,
+              spacing: Self.gridSpacing
+            ) {
+              ForEach(manager.vms) { vm in
+                VMCardView(vm: vm, onAction: onCardAction)
+              }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, Self.horizontalPadding)
+            .padding(.top, 18)
+            .padding(.bottom, 28)
+          }
           .animation(
             .spring(response: 0.24, dampingFraction: 0.85),
             value: manager.vms.map(\.id)
           )
+        }
       }
       .frame(width: proxy.size.width, height: proxy.size.height)
     }
@@ -105,114 +147,6 @@ struct GalleryView: View {
           NewMachineToolbarButton(action: onCreateNew)
         }
       }
-    }
-  }
-
-  // MARK: - Adaptive Stage
-
-  @ViewBuilder
-  private func content(in size: CGSize) -> some View {
-    let vms = manager.vms
-    switch vms.count {
-    case 0: EmptyGalleryStageView(size: size)
-    case 1: heroLayout(vm: vms[0], size: size)
-    case 2: splitLayout(vms: vms, size: size)
-    case 3, 4: showcaseGridLayout(vms: vms, size: size)
-    default: multiColumnGridLayout(vms: vms)
-    }
-  }
-
-  private func centeredStage<Content: View>(
-    minHeight: CGFloat,
-    topMin: CGFloat = 20,
-    @ViewBuilder content: () -> Content
-  ) -> some View {
-    ScrollView {
-      VStack {
-        Spacer(minLength: topMin)
-        content()
-        Spacer(minLength: 24)
-      }
-      .frame(maxWidth: .infinity, minHeight: minHeight)
-    }
-  }
-
-  private func heroLayout(vm: VMRuntime, size: CGSize) -> some View {
-    let cardWidth = max(480, min(size.width - 96, 860))
-    let previewHeight = max(
-      260,
-      min((cardWidth - 16) * 0.625, size.height - 180)
-    )
-    return centeredStage(minHeight: size.height, topMin: 16) {
-      VMCardView(
-        vm: vm,
-        tier: .hero,
-        fixedPreviewHeight: previewHeight,
-        onAction: onCardAction
-      )
-      .frame(width: cardWidth)
-    }
-  }
-
-  private func splitLayout(vms: [VMRuntime], size: CGSize) -> some View {
-    let stageWidth = min(size.width - 88, 1_140)
-    let cardWidth = max(300, (stageWidth - 24) / 2)
-    let previewHeight = max(
-      190,
-      min((cardWidth - 12) * 0.625, min(size.height - 200, 360))
-    )
-    return centeredStage(minHeight: size.height) {
-      if size.width >= 740 {
-        HStack(spacing: 24) {
-          ForEach(vms) { vm in
-            VMCardView(
-              vm: vm,
-              tier: .split,
-              fixedPreviewHeight: previewHeight,
-              onAction: onCardAction
-            )
-          }
-        }
-        .frame(width: stageWidth)
-      } else {
-        VStack(spacing: 20) {
-          ForEach(vms) { vm in
-            VMCardView(vm: vm, tier: .split, onAction: onCardAction)
-          }
-        }
-        .padding(.horizontal, 28)
-      }
-    }
-  }
-
-  private func showcaseGridLayout(vms: [VMRuntime], size: CGSize) -> some View {
-    let threeAcross = vms.count == 3 && size.width >= 1_060
-    let stageWidth =
-      threeAcross ? min(size.width - 72, 1_260) : min(size.width - 88, 1_080)
-    let columns = Array(
-      repeating: GridItem(.flexible(), spacing: 20),
-      count: threeAcross ? 3 : 2
-    )
-    return centeredStage(minHeight: size.height) {
-      LazyVGrid(columns: columns, spacing: 20) {
-        ForEach(vms) { vm in
-          VMCardView(vm: vm, tier: .grid, onAction: onCardAction)
-        }
-      }
-      .frame(maxWidth: stageWidth)
-      .padding(.horizontal, 24)
-    }
-  }
-
-  private func multiColumnGridLayout(vms: [VMRuntime]) -> some View {
-    let columns = [GridItem(.adaptive(minimum: 260, maximum: 340), spacing: 20)]
-    return ScrollView {
-      LazyVGrid(columns: columns, spacing: 20) {
-        ForEach(vms) { vm in
-          VMCardView(vm: vm, tier: .grid, onAction: onCardAction)
-        }
-      }
-      .padding(28)
     }
   }
 }

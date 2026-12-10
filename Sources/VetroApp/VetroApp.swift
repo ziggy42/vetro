@@ -249,7 +249,7 @@ struct VetroApp: App {
       WorkspaceWindowView(manager: appDelegate.manager)
         .frame(minWidth: 760, minHeight: 540)
     }
-    .defaultSize(width: 1_240, height: 800)
+    .defaultSize(width: 1_080, height: 700)
     .windowToolbarStyle(.unified)
     .commands { VetroCommands() }
   }

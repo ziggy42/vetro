@@ -145,8 +145,8 @@ struct OpticalCardModifier: ViewModifier {
     let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
     let rim =
       isDark
-      ? [Color.white.opacity(0.18), Color.white.opacity(0.06)]
-      : [Color.black.opacity(0.06), Color.black.opacity(0.11)]
+      ? [Color.white.opacity(0.10), Color.white.opacity(0.05)]
+      : [Color.black.opacity(0.05), Color.black.opacity(0.09)]
     content
       .background(shape.fill(VetroTheme.cardSurface(for: colorScheme)))
       .clipShape(shape)
@@ -157,11 +157,11 @@ struct OpticalCardModifier: ViewModifier {
         )
       )
       .shadow(
-        color: .black.opacity(isDark ? 0.34 : 0.07),
-        radius: isDark ? 18 : 14,
-        y: isDark ? 8 : 5
+        color: .black.opacity(isDark ? 0.28 : 0.06),
+        radius: isDark ? 14 : 10,
+        y: isDark ? 6 : 3
       )
-      .shadow(color: isDark ? .clear : .black.opacity(0.04), radius: 2, y: 1)
+      .shadow(color: isDark ? .clear : .black.opacity(0.03), radius: 2, y: 1)
   }
 }
 
