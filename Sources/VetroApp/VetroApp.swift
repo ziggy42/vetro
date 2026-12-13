@@ -436,17 +436,21 @@ final class VetroAppDelegate: NSObject, NSApplicationDelegate {
 }
 
 /// Forwarding NSWindowDelegate for Console windows that auto-hides the toolbar,
-/// menu bar, and Dock in Full Screen and reports Full Screen state directly.
+/// menu bar, and Dock in Full Screen and reports Full Screen state & animation
+/// transitions directly.
 private final class FullScreenToolbarDelegateProxy: NSObject, NSWindowDelegate {
   nonisolated(unsafe) weak var upstream: (any NSWindowDelegate)?
   let onFullScreenChanged: @MainActor (Bool) -> Void
+  let onTransitionChanged: @MainActor (Bool) -> Void
 
   init(
     upstream: (any NSWindowDelegate)?,
-    onFullScreenChanged: @escaping @MainActor (Bool) -> Void
+    onFullScreenChanged: @escaping @MainActor (Bool) -> Void,
+    onTransitionChanged: @escaping @MainActor (Bool) -> Void
   ) {
     self.upstream = upstream
     self.onFullScreenChanged = onFullScreenChanged
+    self.onTransitionChanged = onTransitionChanged
     super.init()
   }
 
@@ -456,7 +460,13 @@ private final class FullScreenToolbarDelegateProxy: NSObject, NSWindowDelegate {
         NSWindowDelegate.window(_:willUseFullScreenPresentationOptions:)
       )
       || aSelector == #selector(NSWindowDelegate.windowWillEnterFullScreen(_:))
+      || aSelector == #selector(NSWindowDelegate.windowDidEnterFullScreen(_:))
+      || aSelector
+        == #selector(NSWindowDelegate.windowDidFailToEnterFullScreen(_:))
+      || aSelector == #selector(NSWindowDelegate.windowWillExitFullScreen(_:))
       || aSelector == #selector(NSWindowDelegate.windowDidExitFullScreen(_:))
+      || aSelector
+        == #selector(NSWindowDelegate.windowDidFailToExitFullScreen(_:))
       || super.responds(to: aSelector)
       || (upstream?.responds(to: aSelector) ?? false)
   }
@@ -484,14 +494,54 @@ private final class FullScreenToolbarDelegateProxy: NSObject, NSWindowDelegate {
 
   func windowWillEnterFullScreen(_ notification: Notification) {
     upstream?.windowWillEnterFullScreen?(notification)
-    let notify = onFullScreenChanged
-    MainActor.assumeIsolated { notify(true) }
+    let notifyFullScreen = onFullScreenChanged
+    let notifyTransition = onTransitionChanged
+    MainActor.assumeIsolated {
+      notifyTransition(true)
+      notifyFullScreen(true)
+    }
+  }
+
+  func windowDidEnterFullScreen(_ notification: Notification) {
+    upstream?.windowDidEnterFullScreen?(notification)
+    let notifyFullScreen = onFullScreenChanged
+    let notifyTransition = onTransitionChanged
+    MainActor.assumeIsolated {
+      notifyFullScreen(true)
+      notifyTransition(false)
+    }
+  }
+
+  func windowDidFailToEnterFullScreen(_ window: NSWindow) {
+    upstream?.windowDidFailToEnterFullScreen?(window)
+    let notifyFullScreen = onFullScreenChanged
+    let notifyTransition = onTransitionChanged
+    MainActor.assumeIsolated {
+      notifyFullScreen(false)
+      notifyTransition(false)
+    }
+  }
+
+  func windowWillExitFullScreen(_ notification: Notification) {
+    upstream?.windowWillExitFullScreen?(notification)
+    let notifyTransition = onTransitionChanged
+    MainActor.assumeIsolated { notifyTransition(true) }
   }
 
   func windowDidExitFullScreen(_ notification: Notification) {
     upstream?.windowDidExitFullScreen?(notification)
-    let notify = onFullScreenChanged
-    MainActor.assumeIsolated { notify(false) }
+    let notifyFullScreen = onFullScreenChanged
+    let notifyTransition = onTransitionChanged
+    MainActor.assumeIsolated {
+      notifyFullScreen(false)
+      notifyTransition(false)
+    }
+  }
+
+  func windowDidFailToExitFullScreen(_ window: NSWindow) {
+    upstream?.windowDidFailToExitFullScreen?(window)
+    let notifyTransition = onTransitionChanged
+    MainActor.assumeIsolated { notifyTransition(false) }
   }
 }
 
@@ -534,6 +584,7 @@ private struct ManagerWindowAccessor: NSViewRepresentable {
 /// auto-hide behavior and clean teardown guarding against late attachment.
 private struct ConsoleWindowAccessor: NSViewRepresentable {
   let onFullScreenChanged: @MainActor (Bool) -> Void
+  let onTransitionChanged: @MainActor (Bool) -> Void
 
   @MainActor
   final class Coordinator {
@@ -580,7 +631,8 @@ private struct ConsoleWindowAccessor: NSViewRepresentable {
     if !(window.delegate is FullScreenToolbarDelegateProxy) {
       let proxy = FullScreenToolbarDelegateProxy(
         upstream: window.delegate,
-        onFullScreenChanged: onFullScreenChanged
+        onFullScreenChanged: onFullScreenChanged,
+        onTransitionChanged: onTransitionChanged
       )
       coordinator.delegateProxy = proxy
       window.delegate = proxy
@@ -689,7 +741,7 @@ struct VetroApp: App {
       .frame(minWidth: 760, minHeight: 540)
       .windowFullScreenBehavior(.enabled)
     }
-    .defaultSize(width: 1_120, height: 720)
+    .defaultSize(width: 1_120, height: 752)
     .windowToolbarStyle(.unified)
     .defaultLaunchBehavior(.suppressed)
     .restorationBehavior(.disabled)
@@ -920,6 +972,7 @@ struct ConsoleWindowView: View {
   @Environment(\.dismiss) private var dismiss
   @Environment(\.openWindow) private var openWindow
   @State private var isFullScreen = false
+  @State private var isTransitioningFullScreen = false
   @State private var showSettings = false
   @State private var queuedDeleteVM: VMRuntime?
   @State private var pendingDeleteVM: VMRuntime?
@@ -939,6 +992,7 @@ struct ConsoleWindowView: View {
         VMConsoleView(
           vm: vm,
           isFullScreen: isFullScreen,
+          isTransitioningFullScreen: isTransitioningFullScreen,
           onCloseConsole: { dismiss() },
           onOpenSettings: {
             if !hasModal { showSettings = true }
@@ -966,7 +1020,10 @@ struct ConsoleWindowView: View {
     }
     .containerBackground(VetroTheme.consoleBackdrop, for: .window)
     .background(
-      ConsoleWindowAccessor { isFullScreen = $0 }
+      ConsoleWindowAccessor(
+        onFullScreenChanged: { isFullScreen = $0 },
+        onTransitionChanged: { isTransitioningFullScreen = $0 }
+      )
     )
     .onAppear {
       coordinator.onRevealMainWindow = { openWindow(id: "main") }

@@ -53,7 +53,6 @@ struct VMQuickActionsMenuContent: View {
 struct VMRowView: View {
   let vm: VMRuntime
   var isSelected: Bool = false
-  let onSelect: () -> Void
   let onAction: (VMRuntime, VMAction) -> Void
 
   @Environment(\.colorScheme) private var colorScheme
@@ -123,13 +122,9 @@ struct VMRowView: View {
     .accessibilityElement(children: .contain)
     .onHover { isHovered = $0 }
     .onTapGesture(count: 2) {
-      onSelect()
       if !isLockedExternally {
         onAction(vm, .open)
       }
-    }
-    .onTapGesture(count: 1) {
-      onSelect()
     }
     .task(id: vm.state) {
       if vm.state.isActive {

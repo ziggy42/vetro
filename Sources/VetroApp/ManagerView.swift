@@ -155,6 +155,13 @@ struct ManagerView: View {
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .simultaneousGesture(
+      TapGesture().onEnded {
+        if selectedVMID != nil {
+          selectedVMID = nil
+        }
+      }
+    )
     .onGeometryChange(for: CGSize.self) {
       $0.size
     } action: {
@@ -225,10 +232,6 @@ struct ManagerView: View {
             VMRowView(
               vm: vm,
               isSelected: selectedVMID == vm.id,
-              onSelect: {
-                selectedVMID = vm.id
-                isKeyboardFocused = true
-              },
               onAction: onAction
             )
             .id(vm.id)

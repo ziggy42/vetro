@@ -39,6 +39,8 @@ struct VZDisplayView: NSViewRepresentable {
     let view = VetroVMView()
     view.capturesSystemKeys = true
     view.automaticallyReconfiguresDisplay = false
+    view.autoresizingMask = [.width, .height]
+    view.clipsToBounds = true
     view.virtualMachine = virtualMachine
     context.coordinator.wasRunning = isRunning
     return view
@@ -55,26 +57,34 @@ struct VZDisplayView: NSViewRepresentable {
   }
 }
 
-/// Identifies a debounced display resize trigger (including display scale for
-/// reactive multi-monitor DPI updates).
-private struct DisplayResizeKey: Equatable {
-  let state: VMState
+/// Captures display dimensions and scale for baseline/delta tracking.
+private struct DisplayMetrics: Equatable {
   let width: Int
   let height: Int
   let scale: Double
 }
 
+/// Identifies a debounced display resize trigger (including display scale and
+/// Full Screen transition gating).
+private struct DisplayResizeKey: Equatable {
+  let state: VMState
+  let metrics: DisplayMetrics
+  let isTransitioningFullScreen: Bool
+}
+
 /// Dedicated distraction-free VM Console window (grounded titlebar with plain
-/// identity left, empty drag center, and grouped `[⏸ | ⏻▾ | ⚙]` right cluster).
+/// identity left, empty drag center, and grouped `[⏻▾ | ⚙]` right cluster).
 struct VMConsoleView: View {
   let vm: VMRuntime
   let isFullScreen: Bool
+  let isTransitioningFullScreen: Bool
   let onCloseConsole: () -> Void
   let onOpenSettings: () -> Void
   let onError: (String) -> Void
 
   @Environment(\.displayScale) private var displayScale
   @State private var displaySize: CGSize = .zero
+  @State private var lastDisplayMetrics: DisplayMetrics?
   @State private var showInputHint = true
   @State private var wasActiveInConsole = false
   @State private var isRestarting = false
@@ -82,9 +92,12 @@ struct VMConsoleView: View {
   private var resizeKey: DisplayResizeKey {
     DisplayResizeKey(
       state: vm.state,
-      width: Int(displaySize.width.rounded()),
-      height: Int(displaySize.height.rounded()),
-      scale: max(1.0, Double(displayScale))
+      metrics: DisplayMetrics(
+        width: Int(displaySize.width.rounded()),
+        height: Int(displaySize.height.rounded()),
+        scale: max(1.0, Double(displayScale))
+      ),
+      isTransitioningFullScreen: isTransitioningFullScreen
     )
   }
 
@@ -122,15 +135,27 @@ struct VMConsoleView: View {
     }
     .task(id: resizeKey) {
       let key = resizeKey
-      guard key.state == .running, key.width > 0, key.height > 0 else {
+      guard key.state == .running,
+        !key.isTransitioningFullScreen,
+        key.metrics.width > 0,
+        key.metrics.height > 0
+      else {
         return
       }
       try? await Task.sleep(for: .milliseconds(200))
       guard !Task.isCancelled else { return }
-      let multiplier = min(key.scale, 1.5)
+      // Skip the initial settled launch size (so Linux virtio-gpu fbcon boots
+      // at clean 16:10 1680x1050) and deduplicate unchanged resizes across
+      // Pause/Resume, sleep/wake, or canceled Full Screen transitions.
+      if lastDisplayMetrics == nil || lastDisplayMetrics == key.metrics {
+        lastDisplayMetrics = key.metrics
+        return
+      }
+      lastDisplayMetrics = key.metrics
+      let multiplier = min(key.metrics.scale, 1.5)
       vm.reconfigureDisplay(
-        width: Int((Double(key.width) * multiplier).rounded()),
-        height: Int((Double(key.height) * multiplier).rounded())
+        width: Int((Double(key.metrics.width) * multiplier).rounded()),
+        height: Int((Double(key.metrics.height) * multiplier).rounded())
       )
     }
     .ignoresSafeArea(.all, edges: isFullScreen ? .top : [])
@@ -149,8 +174,11 @@ struct VMConsoleView: View {
     .onChange(of: vm.state, initial: true) { _, newState in
       if newState.isActive {
         wasActiveInConsole = true
-      } else if newState == .stopped && wasActiveInConsole && !isRestarting {
-        onCloseConsole()
+      } else {
+        lastDisplayMetrics = nil
+        if newState == .stopped && wasActiveInConsole && !isRestarting {
+          onCloseConsole()
+        }
       }
     }
   }
@@ -293,83 +321,68 @@ struct VMConsoleView: View {
 
   // MARK: - Toolbar
 
-  private var primaryControlTitle: String {
-    switch vm.state {
-    case .running: return "Pause"
-    case .paused: return "Resume"
-    default: return "Start"
-    }
-  }
-
-  private var primaryControlSymbol: String {
-    vm.state == .running ? "pause.fill" : "play.fill"
-  }
-
-  private var primaryControlHelp: String {
-    switch vm.state {
-    case .running: return "Pause virtual machine"
-    case .paused: return "Resume virtual machine"
-    default: return "Start virtual machine"
-    }
-  }
-
-  private func performPrimaryControl() {
-    switch vm.state {
-    case .running:
-      runAction(when: [.running]) { try await vm.pause() }
-    case .paused:
-      resumePausedMachine()
-    case .stopped, .error:
-      runAction(when: [.stopped, .error]) { try await vm.start() }
-    default:
-      break
-    }
-  }
-
   private func resumePausedMachine() {
     runAction(when: [.paused]) {
       try await vm.resume()
     }
   }
 
+  private func restartMachine() {
+    runAction(when: [.running, .paused]) {
+      isRestarting = true
+      defer { isRestarting = false }
+      try await vm.restart()
+    }
+  }
+
   @ToolbarContentBuilder
   private var consoleToolbar: some ToolbarContent {
     ToolbarItemGroup(placement: .primaryAction) {
-      Button(
-        primaryControlTitle,
-        systemImage: primaryControlSymbol,
-        action: performPrimaryControl
-      )
-      .disabled(vm.state.isTransitioning)
-      .help(primaryControlHelp)
-
       Menu("Power", systemImage: "power") {
-        Button("Shut Down", systemImage: "power") {
-          do {
-            try vm.requestStop()
-          } catch {
-            onError(error.localizedDescription)
+        if vm.state == .running {
+          Button("Pause", systemImage: "pause.fill") {
+            runAction(when: [.running]) { try await vm.pause() }
+          }
+          Button("Restart", systemImage: "arrow.clockwise") {
+            restartMachine()
+          }
+          Button("Shut Down", systemImage: "power") {
+            do {
+              try vm.requestStop()
+            } catch {
+              onError(error.localizedDescription)
+            }
+          }
+
+          Divider()
+
+          Button("Force Stop", systemImage: "stop.circle", role: .destructive) {
+            runAction { try await vm.forceStop() }
+          }
+        } else if vm.state == .paused {
+          Button(
+            "Resume", systemImage: "play.fill", action: resumePausedMachine
+          )
+          Button("Restart", systemImage: "arrow.clockwise") {
+            restartMachine()
+          }
+
+          Divider()
+
+          Button("Force Stop", systemImage: "stop.circle", role: .destructive) {
+            runAction { try await vm.forceStop() }
+          }
+        } else if vm.state.isTransitioning {
+          Button("Force Stop", systemImage: "stop.circle", role: .destructive) {
+            runAction { try await vm.forceStop() }
+          }
+        } else {
+          Button("Start", systemImage: "play.fill") {
+            runAction(when: [.stopped, .error]) { try await vm.start() }
           }
         }
-        .disabled(vm.state != .running)
-
-        Button("Restart", systemImage: "arrow.clockwise") {
-          runAction(when: [.running, .paused]) {
-            isRestarting = true
-            defer { isRestarting = false }
-            try await vm.restart()
-          }
-        }
-        .disabled(vm.state != .running && vm.state != .paused)
-
-        Divider()
-
-        Button("Force Stop", systemImage: "stop.circle", role: .destructive) {
-          runAction { try await vm.forceStop() }
-        }
-        .disabled(!vm.state.isActive)
       }
-      .help("Shut down, restart, or force stop")
+      .help("Machine power actions")
 
       Button("Settings", systemImage: "gearshape", action: onOpenSettings)
         .help("Machine Settings (⌘,)")
