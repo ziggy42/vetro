@@ -1,6 +1,6 @@
 # Vetro Guest Guide
 
-## Detaching from `vetro shell` / `vetro run`
+## Serial Console (`vetro shell` / `vetro run`)
 
 `vetro shell` attaches over the virtual serial console (`hvc0`), so it works
 even on offline/isolated VMs. To leave a serial session cleanly without stopping
