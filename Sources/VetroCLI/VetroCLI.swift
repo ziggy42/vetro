@@ -48,6 +48,12 @@ struct VetroCLI {
       emit(IPCResponse(ok: true, message: CLIParser.usageText), json: json)
     case .shellHelp:
       emit(IPCResponse(ok: true, message: CLIParser.shellUsageText), json: json)
+    case .version:
+      emit(
+        IPCResponse(ok: true, message: VetroVersion.current),
+        text: "vetro \(VetroVersion.current)",
+        json: json
+      )
 
     case .list:
       let vms: [VMInfo] =

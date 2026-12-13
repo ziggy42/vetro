@@ -8,6 +8,7 @@ Package.resolved
 build/
 *.app
 *.app/
+*.dmg
 *.iso
 *.img
 *.nvram

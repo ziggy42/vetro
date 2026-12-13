@@ -1,6 +1,11 @@
 import Foundation
 import Virtualization
 
+/// Single source of truth for the Vetro release version.
+public enum VetroVersion: Sendable {
+  public static let current = "0.1.0"
+}
+
 internal let bytesPerGiB: UInt64 = 1_073_741_824
 
 /// Network connectivity policy for a virtual machine.

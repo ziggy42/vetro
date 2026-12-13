@@ -4,6 +4,7 @@ import Foundation
 public enum CLICommand: Sendable, Equatable {
   case help
   case shellHelp
+  case version
   case list
   case info(identifier: String)
   case create(CreateVMParams)
@@ -62,6 +63,7 @@ public enum CLIParser: Sendable {
 
     Global options:
       --json                             Emit machine-readable JSON output
+      -V, --version                      Show Vetro version
       -h, --help                         Show this help message
     """
 
@@ -81,8 +83,10 @@ public enum CLIParser: Sendable {
   public static func parse(_ args: [String]) throws -> CLIInvocation {
     let json = args.contains("--json")
     let sawHelp = args.contains("-h") || args.contains("--help")
+    let sawVersion = args.contains("-V") || args.contains("--version")
     let filtered = args.filter {
-      $0 != "--json" && $0 != "-h" && $0 != "--help"
+      $0 != "--json" && $0 != "-h" && $0 != "--help" && $0 != "-V"
+        && $0 != "--version"
     }
 
     if sawHelp {
@@ -90,6 +94,12 @@ public enum CLIParser: Sendable {
         command: filtered.first == "shell" ? .shellHelp : .help,
         json: json
       )
+    }
+    if sawVersion {
+      guard filtered.isEmpty else {
+        throw CLIUsageError("unexpected arguments for '--version'")
+      }
+      return CLIInvocation(command: .version, json: json)
     }
     guard let subcommand = filtered.first else {
       return CLIInvocation(command: .help, json: json)

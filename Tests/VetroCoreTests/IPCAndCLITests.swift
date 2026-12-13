@@ -317,6 +317,23 @@ struct IPCAndCLITests {
       try CLIParser.parse(["--help"])
         == CLIInvocation(command: .help, json: false)
     )
+    #expect(VetroVersion.current == "0.1.0")
+    #expect(
+      try CLIParser.parse(["--version"])
+        == CLIInvocation(command: .version, json: false)
+    )
+    #expect(
+      try CLIParser.parse(["-V"])
+        == CLIInvocation(command: .version, json: false)
+    )
+    #expect(
+      try CLIParser.parse(["--version", "--json"])
+        == CLIInvocation(command: .version, json: true)
+    )
+    #expect(CLIParser.usageText.contains("--version"))
+    #expect(throws: CLIUsageError.self) {
+      _ = try CLIParser.parse(["--version", "extra"])
+    }
     #expect(
       try CLIParser.parse(["list", "--json"])
         == CLIInvocation(command: .list, json: true)

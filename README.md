@@ -1,12 +1,86 @@
 # Vetro
 
 A lean, security-first macOS application and CLI for running ARM64 Linux
-desktop VMs on Apple Silicon using Apple's native `Virtualization.framework`.
+virtual machines on Apple Silicon using Apple's native
+`Virtualization.framework`.
 
-Zero third-party dependencies. Pure Swift (`SwiftUI`, `AppKit`,
-`Virtualization`). Compact Optical Glass Manager window, dedicated per-VM
-Console windows, and a native macOS Dock right-click menu — zero menu bar
-clutter, keeping running machines alive even when windows are closed.
+**~4 MB** pure Swift (`SwiftUI`, `AppKit`, `Virtualization`). **Zero
+third-party dependencies.** Requires an **Apple Silicon Mac (`arm64`)** running
+**macOS 26 (Tahoe) or later** and **ARM64 Linux** guest images.
+
+![Vetro Optical Glass Manager in Light and Dark mode](docs/images/hero.png)
+
+## Why Vetro
+
+- **Native & lightweight**: Pure Swift targeting Apple's
+  `Virtualization.framework` directly — no Electron, no QEMU, no background
+  daemons, and zero external SwiftPM packages.
+- **Security-first by default**: Every new machine starts locked down —
+  clipboard sharing OFF, shared folders OFF, microphone OFF, and explicit
+  offline/isolated mode that omits the virtual NIC completely.
+- **Calm macOS UX**: Compact Optical Glass Manager window with drag-and-drop
+  `.iso`/`.img` creation, dedicated per-VM Console windows with edge-to-edge
+  Full Screen, and a native Dock right-click menu (zero menu bar clutter,
+  keeping running machines alive when windows close).
+- **Scriptable & terminal-native**: Bundled `vetro` CLI with `--json` output,
+  standalone headless execution (`vetro run`), and a native serial terminal
+  (`vetro shell` over `hvc0`) that works even on air-gapped VMs.
+
+![ARM64 Ubuntu Desktop running in a Vetro Console window](docs/images/console.png)
+
+## Requirements
+
+- **Apple Silicon Mac** (`arm64`)
+- **macOS 26 (Tahoe)** or later
+- **ARM64 Linux** installer image (`.iso` or `.img` — tested with Ubuntu,
+  Debian, Fedora, and Alpine)
+
+## Download & Install
+
+### Option 1: GitHub Releases (Prebuilt)
+
+Download the latest release from
+[GitHub Releases](https://github.com/ziggy42/vetro/releases/latest):
+
+- `Vetro-0.1.0-arm64.dmg` — Drag `Vetro.app` into `/Applications`
+- `Vetro-0.1.0-arm64.zip` — Zipped `Vetro.app` bundle for scripts / `curl`
+- `SHA256SUMS.txt` — Verify downloads with `shasum -a 256 -c SHA256SUMS.txt`
+
+> **Gatekeeper note (ad-hoc signed):** Vetro releases are currently ad-hoc
+> signed (no Apple Developer ID / notarization yet). After dragging `Vetro.app`
+> to `/Applications`, clear the macOS quarantine attribute once before opening:
+>
+> ```bash
+> xattr -dr com.apple.quarantine /Applications/Vetro.app
+> ```
+>
+> Prefer not to run an unsigned binary? Build from source below — it has zero
+> third-party dependencies and compiles in seconds.
+
+### Option 2: Build from Source
+
+Requires Xcode or Apple Command Line Tools (`xcode-select --install`):
+
+```bash
+git clone https://github.com/ziggy42/vetro.git && cd vetro && make bundle
+```
+
+This builds and locally signs `./build/Vetro.app` (with `vetro` embedded) and
+`./build/vetro` with no quarantine attribute. Copy `./build/Vetro.app` to
+`/Applications` or launch it directly with `open ./build/Vetro.app`.
+
+### Enable the `vetro` CLI on `PATH`
+
+The `vetro` CLI is bundled inside `Vetro.app`, so one install covers both the
+app and CLI:
+
+```bash
+ln -sf /Applications/Vetro.app/Contents/Helpers/vetro /usr/local/bin/vetro
+vetro --version
+```
+
+*(Prefix with `sudo` if `/usr/local/bin` is root-owned, or symlink into
+`~/.local/bin/vetro`.)*
 
 ## Security-First Defaults
 
@@ -15,115 +89,118 @@ Every new VM starts with minimal host exposure:
 | Capability | Default | Notes |
 | --- | --- | --- |
 | Clipboard sharing | **OFF** | Opt-in per VM. No Spice agent console device is attached unless enabled. |
-| Shared folders | **OFF** | Opt-in per VM, defaulting to **read-only**. Paths are canonicalized and validated against symlinks, traversal, and sensitive host paths (`/`, `/System`, `~`, `~/.ssh`, `Library/Keychains`, `.vetro`, etc.). |
+| Shared folders | **OFF** | Opt-in per VM, defaulting to **read-only**. VirtioFS is never attached when empty. Paths are canonicalized and validated against symlinks, traversal, and sensitive host paths (`/`, `/System`, `~`, `~/.ssh`, `Library`, `~/.vetro`, etc.). |
 | Microphone input | **OFF** | Opt-in per VM. Audio output is ON by default. |
 | Network | **NAT** | Explicit **Isolated (No Network)** mode omits the NIC completely. |
-| Storage | **Local `.vetro/` (`0700`)** | All VM configs, sparse disks, EFI NVRAM, and the `0600` IPC socket stay inside `./.vetro/`. |
-| Local IPC | **Same-user socket (`0600`)** | `vetro` CLI talks to `Vetro.app` via `.vetro/vetro.sock` with `getpeereid` UID verification and a 64 KiB payload cap. |
-| Entitlements | **Minimal** | Both `build/Vetro.app` and `build/vetro` are ad-hoc signed with `Vetro.entitlements` containing only `com.apple.security.virtualization`. |
+| Storage | **`~/.vetro/` (`0700`)** | All VM configs, sparse disks, EFI NVRAM, and the `0600` IPC socket stay inside a private `0700` directory. |
+| Local IPC | **Same-user socket (`0600`)** | `vetro` CLI talks to `Vetro.app` via `vetro.sock` with mutual `getpeereid` UID verification and a 64 KiB payload cap. |
+| Entitlements | **Minimal** | Signed with `Vetro.entitlements` containing only `com.apple.security.virtualization`. |
 
-## Requirements
+## CLI Usage
 
-- Apple Silicon Mac (`arm64`)
-- macOS 15.0 or later
-- Swift 6 (Xcode or Apple Command Line Tools)
-
-## Quick Start
-
-```bash
-# Lint (Google Swift Style, 80-char strict), build, and run unit tests
-make check
-
-# Build and ad-hoc sign ./build/Vetro.app and ./build/vetro (release)
-make bundle
-
-# Launch Vetro GUI
-open ./build/Vetro.app
-```
-
-Or build and run a debug bundle in one step:
-
-```bash
-make run
-```
-
-## CLI (`build/vetro`)
-
-The `vetro` CLI works both interactively and with `--json` for scripts and AI
+The `vetro` CLI works interactively and with `--json` for scripts and AI
 agents. When `Vetro.app` is running, commands control live GUI machines over
-`.vetro/vetro.sock`; `vetro run` also supports standalone headless execution
+local Unix-socket IPC; `vetro run` also supports standalone headless execution
 without `Vetro.app` open.
 
 ```bash
-./build/vetro list [--json]
-./build/vetro info <name|emoji|id> [--json]
-./build/vetro create "Ubuntu" --iso /path/to/ubuntu-arm64.iso [--emoji 🐧] \
+vetro --version
+vetro list [--json]
+vetro info <name|emoji|id> [--json]
+vetro create "Ubuntu" --iso /path/to/ubuntu-arm64.iso [--emoji 🐧] \
   [--cpus 4] [--memory 4] [--disk 40] [--offline] [--clipboard] [--json]
-./build/vetro start <name|emoji|id> [--json]     # starts inside running Vetro.app
-./build/vetro run <name|emoji|id> [--headless]   # standalone runner (interactive hvc0 console on TTY; Ctrl-] to stop)
-./build/vetro shell <name|emoji|id>              # native terminal shell (Ctrl-] to detach)
-./build/vetro pause <name|emoji|id> [--json]
-./build/vetro resume <name|emoji|id> [--json]
-./build/vetro stop <name|emoji|id> [--force] [--json]
-./build/vetro delete <name|emoji|id> [--yes] [--json]
+vetro start <name|emoji|id> [--json]     # starts inside running Vetro.app
+vetro run <name|emoji|id> [--headless]   # standalone runner (hvc0 console on TTY; Ctrl-] to stop)
+vetro shell <name|emoji|id>              # native terminal shell (Ctrl-] to detach)
+vetro pause <name|emoji|id> [--json]
+vetro resume <name|emoji|id> [--json]
+vetro stop <name|emoji|id> [--force] [--json]
+vetro delete <name|emoji|id> [--yes] [--json]
 ```
 
-## Local Data Layout
+## Data Layout
 
-Vetro stores all VM runtime data strictly inside the local `.vetro/` directory
-(gitignored) — it never writes outside the project directory unless
-`VETRO_DATA_DIR` is explicitly set:
+Both `Vetro.app` and `vetro` resolve the runtime data directory in this order:
+
+1. `VETRO_DATA_DIR` environment variable (explicit override)
+2. `./.vetro/` when running from a source checkout (`<repo>/build/` or
+   `<repo>/.build/`)
+3. `~/.vetro/` for installed `Vetro.app` and `vetro` CLI binaries
 
 ```text
-.vetro/                  # mode 0700
+~/.vetro/                # mode 0700
 ├── vetro.sock           # mode 0600 (active while Vetro.app is running)
 └── vms/
     └── <uuid>/          # mode 0700
         ├── config.json  # atomic write, mode 0600
-        ├── disk.img     # grows on demand, mode 0600
+        ├── disk.img     # sparse raw image (grows on demand), mode 0600
         └── nvram.bin    # per-VM EFI variable store, mode 0600
 ```
 
-## Guest Tips (ARM64 Linux Desktop)
+## Guest Tips (ARM64 Linux)
 
-- **Supported ARM64 guests**: Tested with ARM64 Linux desktops (Ubuntu, Debian,
-  Fedora, Alpine). FreeBSD/arm64 on Apple `Virtualization.framework` requires
-  FreeBSD 16-CURRENT (FreeBSD 15.1-RELEASE stalls upstream under Apple VZ).
-- **Booting an ISO**: Choose any ARM64 Linux Desktop `.iso` or `.img` from
-  anywhere on your Mac in the New Machine dialog or `--iso`. Vetro inspects
-  ISO 9660 headers to warn upfront if an x86_64 or 32-bit x86 image is
-  selected. After installation finishes, eject the ISO in Settings.
+- **Booting an ISO**: Drag any ARM64 Linux `.iso` or `.img` onto the Manager
+  window, pick it in **New Machine**, or pass `--iso` on the CLI. Vetro
+  inspects ISO 9660 headers upfront and warns if an x86_64 or 32-bit x86 image
+  is selected. After installation finishes, eject the ISO in Settings.
 - **Mounting opt-in shared folders** (when enabled in VM Settings):
   ```bash
   sudo mkdir -p /mnt/vetro
   sudo mount -t virtiofs vetro /mnt/vetro
   ```
-- **Native terminal shell (`vetro shell`)**: Works even on offline/isolated VMs
-  over Virtio serial (`hvc0`). On Ubuntu Desktop, enable the serial login
-  prompt once inside the guest:
+- **Native terminal shell (`vetro shell`)**: Connects over Virtio serial
+  (`hvc0`), even on offline/isolated VMs. On Ubuntu Desktop, enable the serial
+  login prompt once inside the guest:
   ```bash
   sudo systemctl enable --now serial-getty@hvc0
   ```
-- **Opt-in clipboard sharing** (when enabled in VM Settings):
-  Requires `spice-vdagent` installed inside the machine.
+- **Opt-in clipboard sharing** (when enabled in VM Settings): Requires
+  `spice-vdagent` installed inside the guest.
 
-## Project Structure
+## Scope & Honest Limitations
 
-- `Sources/VetroCore/` — Core models, ISO architecture inspector, security
-  validator, disk manager, local VM store, `VZVirtualMachineConfiguration`
-  builder, observable runtime/manager, same-user Unix-socket IPC, and CLI
-  argument parser.
-- `Sources/VetroApp/` — Native macOS SwiftUI + AppKit interface and
-  `VZVirtualMachineView` console.
-- `Sources/VetroCLI/` — Standalone `vetro` command-line interface.
+- **ARM64 Linux guests only**: No x86_64/Intel emulation, no Rosetta Linux
+  translation, no Windows, and no macOS guests.
+- **Apple Silicon + macOS 26 (Tahoe) only**: Built specifically for modern
+  Apple Silicon Macs and macOS 26 APIs.
+- **No disk snapshots yet**: In-memory pause/resume (including automatic
+  pause/resume on host sleep/wake) works; persistent VM state snapshots are not
+  implemented yet.
+- **FreeBSD/arm64**: Requires FreeBSD 16-CURRENT (FreeBSD 15.1-RELEASE stalls
+  upstream under Apple `Virtualization.framework`).
+- **Ad-hoc signed**: Prebuilt releases are not notarized by Apple yet (see the
+  Gatekeeper note above, or build from source with `make bundle`).
+
+## Architecture & Development
+
+`Vetro.app` is ~4 MB total (including the embedded `vetro` CLI) and links only
+Apple system frameworks (`Virtualization`, `SwiftUI`, `AppKit`, `Foundation`).
+
+- `Sources/VetroCore/` — Models, ISO 9660 architecture inspector, security
+  validator, sparse disk manager, private VM store,
+  `VZVirtualMachineConfiguration` builder, observable runtime/manager, DHCP/ARP
+  IP resolver, PTY serial console, same-user Unix-socket IPC, and CLI parser.
+- `Sources/VetroApp/` — Native macOS SwiftUI + AppKit UI (`Optical Glass`
+  Manager, `VZVirtualMachineView` Console windows, and Dock menu).
+- `Sources/VetroCLI/` — `vetro` command-line interface.
 - `Tests/VetroCoreTests/` — Unit tests covering secure defaults, ISO
   architecture detection, path/input validation, sparse disks, store
   permissions, IPC security/round-trips, CLI parsing, and VM configuration.
-- `scripts/bundle.sh` — Builds, assembles, and ad-hoc signs `./build/Vetro.app`
-  and `./build/vetro`.
-- `scripts/check.sh` — Runs `swift format lint --strict`, `swift build`, and
-  `swift test`.
+- `scripts/check.sh` — Runs `swift format lint --strict`, `swift build`
+  (`-warnings-as-errors`), and `swift test`.
+- `scripts/bundle.sh` — Builds, assembles (`AppIcon.icns` + embedded `vetro`),
+  and ad-hoc signs `./build/Vetro.app` and `./build/vetro`.
+- `scripts/release.sh` — Packages `build/release/Vetro-<version>-arm64.dmg`,
+  `.zip`, and `SHA256SUMS.txt` using built-in macOS tools (`hdiutil`, `ditto`,
+  `shasum`).
 - `Vetro.entitlements` — Minimal virtualization-only entitlement plist.
+
+```bash
+make check    # strict lint, build (-warnings-as-errors), and unit tests
+make bundle   # release build -> ./build/Vetro.app + ./build/vetro
+make release  # check + bundle + .dmg / .zip / SHA256SUMS.txt
+make run      # debug build and launch ./build/Vetro.app
+```
 
 ## License
 

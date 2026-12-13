@@ -670,9 +670,15 @@ struct VetroCommands: Commands {
 
   @MainActor
   private func showAboutPanel() {
-    NSApplication.shared.orderFrontStandardAboutPanel(
-      options: [.credits: aboutCredits()]
-    )
+    var options: [NSApplication.AboutPanelOptionKey: Any] = [
+      .credits: aboutCredits()
+    ]
+    if Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
+      == nil
+    {
+      options[.applicationVersion] = VetroVersion.current
+    }
+    NSApplication.shared.orderFrontStandardAboutPanel(options: options)
   }
 
   private func aboutCredits() -> NSAttributedString {
@@ -742,6 +748,12 @@ struct ManagerWindowView: View {
         coordinator.selectedVMID = nil
       }
     }
+    .onChange(of: manager.lastError) { _, error in
+      if let error {
+        manager.lastError = nil
+        coordinator.presentError(error)
+      }
+    }
     .onAppear {
       coordinator.onRevealMainWindow = { openWindow(id: "main") }
       coordinator.onOpenConsoleWindow = { openWindow(value: $0) }
@@ -750,6 +762,10 @@ struct ManagerWindowView: View {
       if let id = coordinator.pendingConsoleVMID {
         coordinator.pendingConsoleVMID = nil
         openWindow(value: id)
+      }
+      if let error = manager.lastError {
+        manager.lastError = nil
+        coordinator.presentError(error)
       }
     }
     .onDisappear {

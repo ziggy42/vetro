@@ -1,4 +1,4 @@
-.PHONY: build test lint format check bundle bundle-debug run clean
+.PHONY: build test lint format check bundle bundle-debug release run clean
 
 CLT_SDK_26 := /Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk
 CLT_TEST_PLUGINS := /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing
@@ -33,6 +33,9 @@ bundle:
 
 bundle-debug:
 	./scripts/bundle.sh --debug
+
+release:
+	./scripts/release.sh
 
 run: bundle-debug
 	open ./build/Vetro.app

@@ -13,7 +13,7 @@ if [[ -z "${SDKROOT:-}" && ! -d "/Applications/Xcode.app" ]]; then
   fi
 fi
 
-SWIFT_FLAGS=()
+SWIFT_FLAGS=(-Xswiftc -warnings-as-errors)
 if [[ -n "${SWIFT_EXTRA_FLAGS:-}" ]]; then
   # shellcheck disable=SC2206
   SWIFT_FLAGS+=(${SWIFT_EXTRA_FLAGS})

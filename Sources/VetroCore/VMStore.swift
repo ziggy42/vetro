@@ -24,37 +24,45 @@ public final class VMStore: Sendable {
   }
 
   public static var defaultBaseDirectory: URL {
-    if let dir = ProcessInfo.processInfo.environment["VETRO_DATA_DIR"],
-      !dir.isEmpty
-    {
+    resolveBaseDirectory(
+      environment: ProcessInfo.processInfo.environment,
+      executableURL: Bundle.main.executableURL ?? Bundle.main.bundleURL,
+      homeDirectory: FileManager.default.homeDirectoryForCurrentUser
+    )
+  }
+
+  /// Resolves the Vetro data directory:
+  /// 1. `VETRO_DATA_DIR` environment override.
+  /// 2. `<repo>/.vetro` when running from `<repo>/build/...` or
+  ///    `<repo>/.build/...` inside a Swift package checkout (`Package.swift`).
+  /// 3. `~/.vetro` for installed `Vetro.app` and `vetro` CLI binaries.
+  internal static func resolveBaseDirectory(
+    environment: [String: String],
+    executableURL: URL?,
+    homeDirectory: URL,
+    isProjectRoot: (URL) -> Bool = VMStore.isProjectRoot
+  ) -> URL {
+    if let dir = environment["VETRO_DATA_DIR"], !dir.isEmpty {
       return URL(fileURLWithPath: dir, isDirectory: true)
     }
 
-    let fm = FileManager.default
-    let bundleURL = Bundle.main.bundleURL
-    if bundleURL.pathExtension == "app" {
-      let parent = bundleURL.deletingLastPathComponent()
-      let grand = parent.deletingLastPathComponent()
-      let root =
-        (parent.lastPathComponent == "build" && isProjectRoot(grand))
-        ? grand : parent
-      return root.appending(path: ".vetro", directoryHint: .isDirectory)
-    }
-
-    let cwdVetro = URL(
-      fileURLWithPath: fm.currentDirectoryPath,
-      isDirectory: true
-    ).appending(path: ".vetro", directoryHint: .isDirectory)
-    if fm.fileExists(atPath: cwdVetro.path) { return cwdVetro }
-
-    if let exec = Bundle.main.executableURL?.resolvingSymlinksInPath() {
-      let dir = exec.deletingLastPathComponent()
-      let parent = dir.deletingLastPathComponent()
-      if dir.lastPathComponent == "build" && isProjectRoot(parent) {
-        return parent.appending(path: ".vetro", directoryHint: .isDirectory)
+    if let exec = executableURL?.resolvingSymlinksInPath() {
+      var cursor = exec.deletingLastPathComponent()
+      while cursor.path != "/" {
+        let name = cursor.lastPathComponent
+        if name == "build" || name == ".build" {
+          let repo = cursor.deletingLastPathComponent()
+          if isProjectRoot(repo) {
+            return repo.appending(path: ".vetro", directoryHint: .isDirectory)
+          }
+        }
+        let parent = cursor.deletingLastPathComponent()
+        if parent == cursor { break }
+        cursor = parent
       }
     }
-    return cwdVetro
+
+    return homeDirectory.appending(path: ".vetro", directoryHint: .isDirectory)
   }
 
   public init(baseDirectory: URL = VMStore.defaultBaseDirectory) {
@@ -215,9 +223,9 @@ public final class VMStore: Sendable {
   }
 
   private static func isProjectRoot(_ url: URL) -> Bool {
-    let fm = FileManager.default
-    return fm.fileExists(atPath: url.appending(path: "Package.swift").path)
-      || fm.fileExists(atPath: url.appending(path: ".vetro").path)
+    FileManager.default.fileExists(
+      atPath: url.appending(path: "Package.swift").path
+    )
   }
 
   private func truncSec(_ d: Date) -> Date {

@@ -20,7 +20,7 @@ public enum SecurityValidator: Sendable {
 
   private static let blockedHomeRelativePaths = [
     ".ssh", ".gnupg", ".aws", ".kube", ".docker", ".config", ".netrc",
-    "Library",
+    ".vetro", "Library",
   ]
 
   /// Validates and trims a VM display name.

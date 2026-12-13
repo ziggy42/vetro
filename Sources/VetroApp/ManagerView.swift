@@ -178,19 +178,12 @@ struct ManagerView: View {
     .toolbarBackground(VetroTheme.canvasBackground, for: .windowToolbar)
     .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
     .toolbar {
-      if #available(macOS 26.0, *) {
-        ToolbarItem(placement: .automatic) { Spacer() }
-          .sharedBackgroundVisibility(.hidden)
-        ToolbarItem(placement: .primaryAction) {
-          NewMachineToolbarButton(action: onCreateNew)
-        }
+      ToolbarItem(placement: .automatic) { Spacer() }
         .sharedBackgroundVisibility(.hidden)
-      } else {
-        ToolbarItem(placement: .automatic) { Spacer() }
-        ToolbarItem(placement: .primaryAction) {
-          NewMachineToolbarButton(action: onCreateNew)
-        }
+      ToolbarItem(placement: .primaryAction) {
+        NewMachineToolbarButton(action: onCreateNew)
       }
+      .sharedBackgroundVisibility(.hidden)
     }
   }
 

@@ -1,6 +1,7 @@
 import Foundation
 import Testing
-import VetroCore
+
+@testable import VetroCore
 
 @Suite("VMStore & Sparse Disk")
 struct VMStoreAndDiskTests {
@@ -10,10 +11,69 @@ struct VMStoreAndDiskTests {
     return (tempDir, VMStore(baseDirectory: tempDir))
   }
 
-  @Test func defaultBaseDirectoryIsLocalDotVetro() {
+  @Test func defaultBaseDirectoryResolutionOrder() {
     let defaultDir = VMStore.defaultBaseDirectory
     #expect(defaultDir.lastPathComponent == ".vetro")
     #expect(!defaultDir.path.contains("Library/Application Support"))
+
+    let home = URL(fileURLWithPath: "/Users/example", isDirectory: true)
+    let repoRoot = URL(fileURLWithPath: "/tmp/vetro-repo", isDirectory: true)
+    let isRepo: (URL) -> Bool = {
+      $0.standardizedFileURL.path == repoRoot.standardizedFileURL.path
+        || $0.standardizedFileURL.path == "/private/tmp/vetro-repo"
+    }
+
+    // 1. VETRO_DATA_DIR always wins.
+    let envResolved = VMStore.resolveBaseDirectory(
+      environment: ["VETRO_DATA_DIR": "/tmp/custom-vetro"],
+      executableURL: URL(
+        fileURLWithPath: "/Applications/Vetro.app/Contents/MacOS/Vetro"
+      ),
+      homeDirectory: home,
+      isProjectRoot: isRepo
+    )
+    #expect(envResolved.path == "/tmp/custom-vetro")
+
+    // 2. Dev checkouts under <repo>/build/... or <repo>/.build/... use
+    //    <repo>/.vetro (both GUI bundle and CLI binaries).
+    let devBinaries = [
+      repoRoot.appendingPathComponent("build/Vetro.app/Contents/MacOS/Vetro"),
+      repoRoot.appendingPathComponent("build/Vetro.app/Contents/Helpers/vetro"),
+      repoRoot.appendingPathComponent("build/vetro"),
+      repoRoot.appendingPathComponent(".build/arm64-apple-macosx/debug/vetro"),
+    ]
+    for bin in devBinaries {
+      let resolved = VMStore.resolveBaseDirectory(
+        environment: [:],
+        executableURL: bin,
+        homeDirectory: home,
+        isProjectRoot: isRepo
+      )
+      #expect(resolved.lastPathComponent == ".vetro")
+      #expect(
+        resolved.deletingLastPathComponent().lastPathComponent == "vetro-repo")
+    }
+
+    // 3. Installed GUI, installed CLI, DMG/translocated launches, and non-repo
+    //    directories all share ~/.vetro (never /Applications/.vetro or cwd).
+    let installedBinaries = [
+      URL(fileURLWithPath: "/Applications/Vetro.app/Contents/MacOS/Vetro"),
+      URL(fileURLWithPath: "/Applications/Vetro.app/Contents/Helpers/vetro"),
+      URL(fileURLWithPath: "/usr/local/bin/vetro"),
+      URL(
+        fileURLWithPath: "/Volumes/Vetro 0.1.0/Vetro.app/Contents/MacOS/Vetro"),
+      URL(fileURLWithPath: "/tmp/not-a-repo/build/vetro"),
+    ]
+    for bin in installedBinaries {
+      let resolved = VMStore.resolveBaseDirectory(
+        environment: [:],
+        executableURL: bin,
+        homeDirectory: home,
+        isProjectRoot: isRepo
+      )
+      #expect(resolved.path == "/Users/example/.vetro")
+      #expect(!resolved.path.hasPrefix("/Applications"))
+    }
   }
 
   @Test func storeCreatesPrivateDirectories0700AndFiles0600() throws {

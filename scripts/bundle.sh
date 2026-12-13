@@ -29,10 +29,18 @@ APP_BUNDLE="$BUILD_DIR/${APP_NAME}.app"
 CLI_DEST="$BUILD_DIR/vetro"
 CONTENTS_DIR="$APP_BUNDLE/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
+HELPERS_DIR="$CONTENTS_DIR/Helpers"
+BUNDLED_CLI="$HELPERS_DIR/vetro"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
 ENTITLEMENTS="$ROOT_DIR/Vetro.entitlements"
 
-SWIFT_BUILD_FLAGS=(-c "$CONFIG")
+VERSION="$(sed -n 's/.*public static let current = "\([^"]*\)".*/\1/p' "$ROOT_DIR/Sources/VetroCore/Models.swift")"
+if [[ -z "$VERSION" ]]; then
+  echo "Error: could not read VetroVersion.current from Models.swift" >&2
+  exit 1
+fi
+
+SWIFT_BUILD_FLAGS=(-c "$CONFIG" -Xswiftc -warnings-as-errors)
 if [[ -n "${SWIFT_EXTRA_FLAGS:-}" ]]; then
   # shellcheck disable=SC2206
   SWIFT_BUILD_FLAGS+=(${SWIFT_EXTRA_FLAGS})
@@ -55,11 +63,17 @@ if [[ ! -x "$CLI_BIN" ]]; then
   exit 1
 fi
 
-echo "==> Assembling $APP_BUNDLE..."
+echo "==> Assembling $APP_BUNDLE (v$VERSION)..."
 rm -rf "$APP_BUNDLE"
-mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
+mkdir -p "$MACOS_DIR" "$HELPERS_DIR" "$RESOURCES_DIR"
 cp "$APP_BIN" "$MACOS_DIR/$APP_NAME"
 chmod 755 "$MACOS_DIR/$APP_NAME"
+cp "$CLI_BIN" "$BUNDLED_CLI"
+chmod 755 "$BUNDLED_CLI"
+if [[ "$MACOS_DIR/$APP_NAME" -ef "$BUNDLED_CLI" ]]; then
+  echo "Error: GUI app binary and bundled CLI resolved to the same inode" >&2
+  exit 1
+fi
 
 ICON_SOURCE="$ROOT_DIR/Resources/AppIcon.png"
 if [[ -f "$ICON_SOURCE" ]]; then
@@ -92,7 +106,7 @@ if [[ -f "$ICON_SOURCE" ]]; then
   trap - EXIT
 fi
 
-cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
+cat > "$CONTENTS_DIR/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -106,7 +120,7 @@ cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
-  <string>com.vetro.app</string>
+  <string>io.github.ziggy42.vetro</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
@@ -114,15 +128,17 @@ cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.1.0</string>
+  <string>${VERSION}</string>
   <key>CFBundleVersion</key>
   <string>1</string>
   <key>LSApplicationCategoryType</key>
   <string>public.app-category.developer-tools</string>
   <key>LSMinimumSystemVersion</key>
-  <string>15.0</string>
+  <string>26.0</string>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <key>NSHumanReadableCopyright</key>
+  <string>Copyright © 2026 Andrea Pivetta. Apache License 2.0.</string>
   <key>NSMicrophoneUsageDescription</key>
   <string>Vetro requests microphone access only for virtual machines where you explicitly enable microphone input.</string>
   <key>NSPrincipalClass</key>
@@ -133,20 +149,24 @@ PLIST
 
 printf 'APPL????' > "$CONTENTS_DIR/PkgInfo"
 
-echo "==> Copying CLI to $CLI_DEST..."
+echo "==> Copying sibling CLI to $CLI_DEST..."
 cp "$CLI_BIN" "$CLI_DEST"
 chmod 755 "$CLI_DEST"
 
-echo "==> Ad-hoc signing Vetro.app and vetro CLI with $ENTITLEMENTS..."
+echo "==> Ad-hoc signing bundled CLI, Vetro.app, and sibling CLI with $ENTITLEMENTS..."
+codesign --force --sign - --entitlements "$ENTITLEMENTS" "$BUNDLED_CLI"
 codesign --force --sign - --entitlements "$ENTITLEMENTS" "$APP_BUNDLE"
 codesign --force --sign - --entitlements "$ENTITLEMENTS" "$CLI_DEST"
 
 echo "==> Verifying signatures and entitlements..."
-codesign --verify --verbose=2 "$APP_BUNDLE"
+codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
+codesign --verify --verbose=2 "$BUNDLED_CLI"
 codesign --verify --verbose=2 "$CLI_DEST"
 codesign -d --entitlements :- "$APP_BUNDLE" 2>/dev/null || true
+codesign -d --entitlements :- "$BUNDLED_CLI" 2>/dev/null || true
 codesign -d --entitlements :- "$CLI_DEST" 2>/dev/null || true
 
 echo "==> Ready:"
-echo "    App: $APP_BUNDLE"
-echo "    CLI: $CLI_DEST"
+echo "    App:         $APP_BUNDLE"
+echo "    Bundled CLI: $BUNDLED_CLI"
+echo "    CLI:         $CLI_DEST"
