@@ -333,16 +333,6 @@ final class VetroAppDelegate: NSObject, NSApplicationDelegate {
       menu.addItem(.separator())
     }
 
-    if !coordinator.isManagerAttached {
-      let showItem = NSMenuItem(
-        title: "Show Machines",
-        action: #selector(showMachinesFromDock(_:)),
-        keyEquivalent: ""
-      )
-      showItem.target = self
-      menu.addItem(showItem)
-    }
-
     let newItem = NSMenuItem(
       title: "New Machine…",
       action: #selector(newMachineFromDock(_:)),
@@ -359,10 +349,6 @@ final class VetroAppDelegate: NSObject, NSApplicationDelegate {
       let vm = manager.vm(for: id)
     else { return }
     coordinator.openConsoleWindow(for: vm)
-  }
-
-  @objc private func showMachinesFromDock(_ sender: NSMenuItem) {
-    coordinator.revealMainWindow()
   }
 
   @objc private func newMachineFromDock(_ sender: NSMenuItem) {

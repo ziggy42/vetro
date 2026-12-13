@@ -2,10 +2,15 @@ import Foundation
 
 /// Stateful streaming sanitizer for untrusted guest serial console output.
 ///
-/// Strips dangerous terminal escape sequences (OSC 52/1337, DCS, APC, PM, SOS,
-/// CSI XTWINOPS `...t`, CSI DSR `...n`, CSI DA `...c`, DECID, and ENQ) across
-/// chunk boundaries while preserving valid UTF-8 and standard SGR/cursor/screen
-/// CSI sequences.
+/// Always strips dangerous terminal escape sequences (OSC 52/1337, DCS, APC,
+/// PM, SOS, CSI XTWINOPS `...t`, DECID, and ENQ) across chunk boundaries while
+/// preserving valid UTF-8 and standard SGR/cursor/screen CSI sequences.
+///
+/// When `stripDeviceQueries` is `true` (used for replaying buffered output on
+/// console attach), also strips CSI DSR (`...n`) and CSI DA (`...c`) so stale
+/// buffered probes cannot trigger unsolicited terminal replies on reconnect,
+/// while live sessions (`stripDeviceQueries: false`) allow `\e[6n` so `agetty`
+/// and `resize` can detect the real terminal dimensions.
 public struct TerminalOutputSanitizer: Sendable {
   private static let maxCSIBufferBytes = 64
   private static let maxSkippedStringBytes = 64 * 1_024
@@ -17,10 +22,13 @@ public struct TerminalOutputSanitizer: Sendable {
     case skipString(sawEsc: Bool, skipped: Int)
   }
 
+  public let stripDeviceQueries: Bool
   private var state: State = .normal
   private var utf8Remaining = 0
 
-  public init() {}
+  public init(stripDeviceQueries: Bool = false) {
+    self.stripDeviceQueries = stripDeviceQueries
+  }
 
   public mutating func sanitize(_ input: [UInt8]) -> [UInt8] {
     var out: [UInt8] = []
@@ -106,9 +114,14 @@ public struct TerminalOutputSanitizer: Sendable {
       }
     case 0x40...0x7E:
       state = .normal
-      // Drop XTWINOPS (`...t`), DSR (`...n`, prevents CPR replies like `^[[39;1R`),
-      // and Device Attributes (`...c`).
-      if byte == 0x74 || byte == 0x6E || byte == 0x63 { return }
+      // Always drop XTWINOPS (`...t`). Drop DSR (`...n`) and DA (`...c`) only
+      // in replay mode so stale buffered probes don't trigger ghost replies
+      // while live `agetty` / `resize` can still measure terminal dimensions.
+      if byte == 0x74
+        || (stripDeviceQueries && (byte == 0x6E || byte == 0x63))
+      {
+        return
+      }
       out.append(contentsOf: [0x1B, 0x5B])
       out.append(contentsOf: buffer)
       out.append(byte)
@@ -185,5 +198,12 @@ public struct ConsoleEscapeDetector: Sendable {
       }
     }
     return (out, false)
+  }
+
+  /// Flushes any pending held `~` byte on stdin EOF.
+  public mutating func flush() -> [UInt8] {
+    guard state == .afterTilde else { return [] }
+    state = .normal
+    return [0x7E]
   }
 }

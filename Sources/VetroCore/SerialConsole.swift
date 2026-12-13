@@ -135,8 +135,14 @@ public final class SerialConsole: @unchecked Sendable {
       }
       guard let initial else { return }
       activated = true
-      if !initial.isEmpty, POSIXIO.writeAll(fd: clientFD, initial) != 0 {
-        detachClient(fd: clientFD)
+      if !initial.isEmpty {
+        // Strip stale device queries (DSR/DA) from buffered replay so
+        // reconnecting never triggers ghost CPR bursts (e.g. `^[[39;1R`).
+        var replaySanitizer = TerminalOutputSanitizer(stripDeviceQueries: true)
+        let safe = replaySanitizer.sanitize([UInt8](initial))
+        if !safe.isEmpty, POSIXIO.writeAll(fd: clientFD, safe) != 0 {
+          detachClient(fd: clientFD)
+        }
       }
     }
 
@@ -201,6 +207,10 @@ public final class SerialConsole: @unchecked Sendable {
           s.recentOutput.removeFirst(
             s.recentOutput.count - Self.maxBufferedBytes
           )
+          // Avoid starting the ring buffer mid-UTF-8 scalar.
+          while let first = s.recentOutput.first, (first & 0xC0) == 0x80 {
+            s.recentOutput.removeFirst()
+          }
         }
         return s.attachedClientFD
       }

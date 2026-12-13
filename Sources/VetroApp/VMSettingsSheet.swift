@@ -61,7 +61,9 @@ struct VMSettingsSheet: View {
 
         SharingSectionView(security: $draft.security, disabled: isLocked)
 
-        NetworkAudioSectionView(security: $draft.security, disabled: isLocked)
+        NetworkSectionView(security: $draft.security, disabled: isLocked)
+
+        SoundSectionView(security: $draft.security, disabled: isLocked)
 
         Section(
           content: {

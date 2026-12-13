@@ -692,8 +692,9 @@ struct IPCAndCLITests {
     let console = try SerialConsole()
     defer { console.close() }
 
-    // Write guest output before any client attaches so it lands in recentOutput.
-    let expectedBanner = Data("ubuntu login: ".utf8)
+    // Write guest output (including a stale DSR query) before any client
+    // attaches so it lands in recentOutput; replay must strip `\e[6n`.
+    let expectedBanner = Data("\u{1B}[6nubuntu login: ".utf8)
     console.writeGuestTestOutput(expectedBanner)
     usleep(50_000)
 
@@ -732,7 +733,8 @@ struct IPCAndCLITests {
     #expect(decoded.ok)
 
     var received = remainder
-    if received.count < expectedBanner.count {
+    let expectedVisible = "ubuntu login: "
+    if received.count < expectedVisible.utf8.count {
       var buf = [UInt8](repeating: 0, count: 256)
       let n = buf.withUnsafeMutableBytes { raw -> Int in
         guard let base = raw.baseAddress else { return -1 }
@@ -742,7 +744,20 @@ struct IPCAndCLITests {
         received.append(contentsOf: buf[0..<n])
       }
     }
-    #expect(String(decoding: received, as: UTF8.self) == "ubuntu login: ")
+    #expect(String(decoding: received, as: UTF8.self) == expectedVisible)
+
+    // Live output after attach preserves `\e[6n` so `agetty` / `resize` can
+    // measure real terminal dimensions.
+    let liveDSR = Data("\u{1B}[6n".utf8)
+    console.writeGuestTestOutput(liveDSR)
+    usleep(50_000)
+    var liveBuf = [UInt8](repeating: 0, count: 64)
+    let liveRead = liveBuf.withUnsafeMutableBytes { raw -> Int in
+      guard let base = raw.baseAddress else { return -1 }
+      return Darwin.read(clientSide, base, raw.count)
+    }
+    #expect(liveRead == liveDSR.count)
+    #expect(Data(liveBuf[0..<max(0, liveRead)]) == liveDSR)
 
     // Close client side and confirm bridge exits cleanly through drain barrier.
     _ = Darwin.shutdown(clientSide, SHUT_RDWR)
@@ -750,18 +765,38 @@ struct IPCAndCLITests {
   }
 
   @Test func terminalSanitizerStripsDangerousEscapesAndPreservesUTF8() {
-    var sanitizer = TerminalOutputSanitizer()
+    var liveSanitizer = TerminalOutputSanitizer(stripDeviceQueries: false)
+    var replaySanitizer = TerminalOutputSanitizer(stripDeviceQueries: true)
 
     // Preserves normal SGR colors, cursor controls, and UTF-8 emoji whose
     // continuation bytes include 0x9F and 0x90 (🐧 = F0 9F 90 A7).
     let safeInput = Array(
       "\u{1B}[32m🐧 Ubuntu Café\u{1B}[0m\r\n\u{1B}[2J\u{1B}[H".utf8
     )
-    #expect(sanitizer.sanitize(safeInput) == safeInput)
+    #expect(liveSanitizer.sanitize(safeInput) == safeInput)
+    #expect(replaySanitizer.sanitize(safeInput) == safeInput)
 
-    // Strips OSC 52 (BEL and ST terminated), OSC 1337, DCS, APC, XTWINOPS,
-    // DSR (`\e[5n`, `\e[6n`, `\e[?6n`), DA (`\e[c`, `\e[>c`), and ENQ even
-    // when split across arbitrary chunk boundaries.
+    // Live mode allows CSI DSR (`\e[6n`, `\e[?6n`) and DA (`\e[c`) for
+    // `agetty`/`resize`/`vim`, while replay mode strips them to prevent ghost
+    // CPR replies on reconnect.
+    let deviceQueries: [[UInt8]] = [
+      Array("ok\u{1B}[5n\u{1B}[6".utf8),
+      Array("n\u{1B}[?6n\u{1B}[c\u{1B}[>c!".utf8),
+    ]
+    var liveQueryOut: [UInt8] = []
+    var replayQueryOut: [UInt8] = []
+    for part in deviceQueries {
+      liveQueryOut.append(contentsOf: liveSanitizer.sanitize(part))
+      replayQueryOut.append(contentsOf: replaySanitizer.sanitize(part))
+    }
+    #expect(
+      String(decoding: liveQueryOut, as: UTF8.self)
+        == "ok\u{1B}[5n\u{1B}[6n\u{1B}[?6n\u{1B}[c\u{1B}[>c!"
+    )
+    #expect(String(decoding: replayQueryOut, as: UTF8.self) == "ok!")
+
+    // Both live and replay modes strip OSC 52/1337, DCS, APC, XTWINOPS, and
+    // ENQ even when split across arbitrary chunk boundaries.
     let attackParts: [[UInt8]] = [
       Array("hi\u{05}".utf8),
       Array("\u{1B}]52;c;cHdu".utf8),
@@ -771,27 +806,29 @@ struct IPCAndCLITests {
       Array("\u{1B}P$q\"q\u{1B}\\".utf8),
       Array("\u{1B}_Gf=32;AAAA\u{1B}\\".utf8),
       Array("\u{1B}[21t".utf8),
-      Array("\u{1B}[5n\u{1B}[6".utf8),
-      Array("n\u{1B}[?6n\u{1B}[c\u{1B}[>c".utf8),
       Array("bye".utf8),
     ]
-    var output: [UInt8] = []
+    var liveOut: [UInt8] = []
+    var replayOut: [UInt8] = []
     for part in attackParts {
-      output.append(contentsOf: sanitizer.sanitize(part))
+      liveOut.append(contentsOf: liveSanitizer.sanitize(part))
+      replayOut.append(contentsOf: replaySanitizer.sanitize(part))
     }
-    #expect(String(decoding: output, as: UTF8.self) == "himidbye")
+    #expect(String(decoding: liveOut, as: UTF8.self) == "himidbye")
+    #expect(String(decoding: replayOut, as: UTF8.self) == "himidbye")
 
     // Strips raw C1 OSC (0x9D ... 0x9C) outside UTF-8 sequences, C1-after-ESC
     // bypass ([0x1B, 0x9D, ...]), C1-inside-CSI, and DECID (ESC Z).
     let c1Attack: [UInt8] = [0x41, 0x9D, 0x35, 0x32, 0x3B, 0x9C, 0x42]
     #expect(
-      String(decoding: sanitizer.sanitize(c1Attack), as: UTF8.self) == "AB"
+      String(decoding: liveSanitizer.sanitize(c1Attack), as: UTF8.self) == "AB"
     )
     let escC1Bypass: [UInt8] =
       [0x41, 0x1B, 0x9D] + Array("52;c;cHduZWQ=\u{07}".utf8) + [0x1B, 0x5A]
       + [0x1B, 0x5B, 0x31, 0x9D] + Array("52;c;?\u{07}".utf8) + [0x43]
     #expect(
-      String(decoding: sanitizer.sanitize(escC1Bypass), as: UTF8.self) == "AC"
+      String(decoding: liveSanitizer.sanitize(escC1Bypass), as: UTF8.self)
+        == "AC"
     )
   }
 
@@ -825,6 +862,13 @@ struct IPCAndCLITests {
     let c1 = d4.process([UInt8(ascii: "a"), 0x1D, UInt8(ascii: "b")])
     #expect(c1.detached)
     #expect(c1.forward == [UInt8(ascii: "a")])
+
+    // Trailing `~` at EOF flushes cleanly instead of dropping.
+    var d5 = ConsoleEscapeDetector()
+    let t1 = d5.process(Array("~".utf8))
+    #expect(!t1.detached && t1.forward.isEmpty)
+    #expect(d5.flush() == [0x7E])
+    #expect(d5.flush().isEmpty)
   }
 
   @Test func cliParserSetAndAlignedTableFormatting() throws {

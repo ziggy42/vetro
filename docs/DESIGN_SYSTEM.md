@@ -52,7 +52,7 @@ Vetro follows standard multi-window macOS conventions (with `tabbingMode = .disa
 
 ### C. Native macOS Dock Menu (`applicationDockMenu`)
 - Always ONE Vetro icon in the Dock regardless of how many Console windows are open (with native macOS window listing and App Exposé).
-- Right-clicking the Dock icon surfaces quick actions for every machine (`Open` / `Resume` active VMs, `Start` stopped VMs), `Show Machines` when the Manager window is closed, and `New Machine…`.
+- Right-clicking the Dock icon surfaces quick actions for every machine (`Open` / `Resume` active VMs, `Start` stopped VMs) plus `New Machine…`.
 
 ---
 
@@ -67,7 +67,7 @@ Rows live inside a centered readable column (`maxWidth: 640 pt`, zero toolbar ha
 | --- | --- | --- |
 | **VM List Row Pill** | `12 pt` | `64 pt` height, transparent at rest; subtle hover pill, `1.25 pt` keyboard selection ring, or emerald/amber active wash |
 | **Optical Glass Squircle** | `10–12 pt` | `38 × 38 pt` icon container on every row (illuminated rim when active) and `48 × 48 pt` sheet emoji picker |
-| **Grouped Sheet Well** | `12 pt` | Flat native macOS `.formStyle(.grouped)` sections (`Identity`, `Installer Image` in New Machine, `Hardware`, `Sharing`, `Network & Audio`, and `Details` in Settings — zero `DisclosureGroup`, restoring native inset row dividers between every item and zero summary filler text) inside `480 × 540 pt` (`NewVMSheet`) and `480 × 640 pt` (`VMSettingsSheet`), with plain section headers and zero-jargon `Shared` / `Isolated` networking |
+| **Grouped Sheet Well** | `12 pt` | Flat native macOS `.formStyle(.grouped)` sections (`Identity`, `Installer Image` in New Machine, `Hardware`, `Sharing`, `Network`, `Sound`, and `Details` in Settings — zero `DisclosureGroup`, restoring native inset row dividers between every item and zero summary filler text) inside `480 × 540 pt` (`NewVMSheet`) and `480 × 640 pt` (`VMSettingsSheet`), with plain section headers and zero-jargon `Shared` / `Isolated` networking |
 
 Each row stays strictly **2 lines**:
 - **Line 1**: `38 × 38 pt` Optical Glass squircle + VM Name + fixed `74 × 26 pt` App-Store tinted-to-solid hover `▶ Start` / solid `Open` capsule & circular `⋯`.

@@ -283,7 +283,7 @@ struct SharingSectionView: View {
   var body: some View {
     Section {
       Toggle(isOn: $security.clipboardSharing) {
-        Text("Clipboard Sharing")
+        Text("Clipboard")
         if security.clipboardSharing {
           Text("Requires spice-vdagent installed inside the machine.")
         }
@@ -422,16 +422,16 @@ struct SharingSectionView: View {
   }
 }
 
-/// Native macOS grouped Form section for Network and Audio devices.
-struct NetworkAudioSectionView: View {
+/// Native macOS grouped Form section for Network connectivity.
+struct NetworkSectionView: View {
   @Binding var security: VMSecurityConfig
   var disabled: Bool = false
 
   var body: some View {
-    Section("Network & Audio") {
+    Section("Network") {
       LabeledContent(
         content: {
-          Picker("Network", selection: $security.networkMode) {
+          Picker("Connection", selection: $security.networkMode) {
             ForEach(NetworkMode.allCases, id: \.self) { mode in
               Text(mode.isIsolated ? "Isolated" : "Shared").tag(mode)
             }
@@ -441,7 +441,7 @@ struct NetworkAudioSectionView: View {
           .frame(width: 152)
         },
         label: {
-          Text("Network")
+          Text("Connection")
           Text(
             security.networkMode.isIsolated
               ? "No network access."
@@ -449,9 +449,20 @@ struct NetworkAudioSectionView: View {
           )
         }
       )
+    }
+    .disabled(disabled)
+  }
+}
 
-      Toggle("Audio Output", isOn: $security.audioOutputEnabled)
-      Toggle("Microphone Input", isOn: $security.microphoneEnabled)
+/// Native macOS grouped Form section for Sound output & microphone input.
+struct SoundSectionView: View {
+  @Binding var security: VMSecurityConfig
+  var disabled: Bool = false
+
+  var body: some View {
+    Section("Sound") {
+      Toggle("Output", isOn: $security.audioOutputEnabled)
+      Toggle("Microphone", isOn: $security.microphoneEnabled)
     }
     .disabled(disabled)
   }

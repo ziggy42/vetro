@@ -91,9 +91,12 @@ public enum CLIParser: Sendable {
     Press Enter then ~. (or Ctrl-]) at any time to detach cleanly without
     stopping the machine.
 
-    Guest note (Ubuntu Desktop / Linux):
+    Guest notes (Linux serial console):
       If no login prompt appears, enable the serial getty once inside the VM:
         sudo systemctl enable --now serial-getty@hvc0
+      If long lines wrap at column 80 after attaching or resizing your terminal,
+      sync the serial size inside the guest with:
+        resize   (or: stty rows $(tput lines) cols $(tput cols))
     """
 
   /// Parses raw CLI arguments (excluding argv[0]).

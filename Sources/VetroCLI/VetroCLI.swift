@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Synchronization
 import VetroCore
 
 @main
@@ -212,20 +213,28 @@ struct VetroCLI {
 
   // MARK: - Interactive Serial Shell
 
-  private nonisolated(unsafe) static var savedTermios = termios()
-  private nonisolated(unsafe) static var hasSavedTermios = false
+  private struct TerminalState: ~Copyable {
+    var saved = termios()
+    var active = false
+  }
+
+  private static let termState = Mutex(TerminalState())
   private static let signalQueue = DispatchQueue(
     label: "io.github.ziggy42.vetro.cli.signals"
   )
 
   private static let terminalResetSequence: [UInt8] = Array(
-    "\u{1B}[?1049l\u{1B}[?1000;1002;1003;1006l\u{1B}[?2004l\u{1B}[0m".utf8
+    "\u{1B}[?1049l\u{1B}[?1000;1002;1003;1006l\u{1B}[?2004l\u{1B}[?25h\u{1B}[0m"
+      .utf8
   )
 
   private static func restoreTerminal() {
-    guard hasSavedTermios else { return }
-    hasSavedTermios = false
-    var original = savedTermios
+    let original: termios? = termState.withLock { s in
+      guard s.active else { return nil }
+      s.active = false
+      return s.saved
+    }
+    guard var original else { return }
     _ = tcsetattr(STDIN_FILENO, TCSANOW, &original)
     if isatty(STDOUT_FILENO) != 0 {
       _ = POSIXIO.writeAll(fd: STDOUT_FILENO, terminalResetSequence)
@@ -236,8 +245,10 @@ struct VetroCLI {
     guard isatty(STDIN_FILENO) != 0 else { return }
     var original = termios()
     guard tcgetattr(STDIN_FILENO, &original) == 0 else { return }
-    savedTermios = original
-    hasSavedTermios = true
+    termState.withLock { s in
+      s.saved = original
+      s.active = true
+    }
     atexit { VetroCLI.restoreTerminal() }
     var raw = original
     cfmakeraw(&raw)
@@ -268,10 +279,11 @@ struct VetroCLI {
     fd sockFD: Int32,
     initialOutput: Data
   ) -> Bool {
-    var sanitizer = TerminalOutputSanitizer()
+    var sanitizer = TerminalOutputSanitizer(stripDeviceQueries: false)
     var escapeDetector = ConsoleEscapeDetector()
     if !initialOutput.isEmpty {
-      let safe = sanitizer.sanitize([UInt8](initialOutput))
+      var replaySanitizer = TerminalOutputSanitizer(stripDeviceQueries: true)
+      let safe = replaySanitizer.sanitize([UInt8](initialOutput))
       if !safe.isEmpty { _ = POSIXIO.writeAll(fd: STDOUT_FILENO, safe) }
     }
 
@@ -314,6 +326,8 @@ struct VetroCLI {
           continue
         }
         if n == 0 {
+          let pending = escapeDetector.flush()
+          if !pending.isEmpty { _ = POSIXIO.writeAll(fd: sockFD, pending) }
           stdinClosed = true
           continue
         }
@@ -333,7 +347,8 @@ struct VetroCLI {
     defer { Darwin.close(sockFD) }
 
     print(
-      "Connected to \(vm.emoji) \(vm.name) (press ~. or Ctrl-] to detach)."
+      "Connected to \(vm.emoji) \(vm.name) "
+        + "(press Enter, then ~. to detach, or Ctrl-])."
     )
     fflush(stdout)
 
@@ -470,7 +485,7 @@ struct VetroCLI {
 
       print(
         "Running \(runtime.config.emoji) \(runtime.config.name) "
-          + "(press ~. or Ctrl-] to stop)."
+          + "(press Enter, then ~. to stop, or Ctrl-])."
       )
       fflush(stdout)
 

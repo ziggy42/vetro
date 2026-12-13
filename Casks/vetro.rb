@@ -1,6 +1,6 @@
 cask "vetro" do
   version "0.0.1"
-  sha256 "c49ba848bb127013385dc69015ff29a9462a2970257ee0eb84b66b1a057efeb9"
+  sha256 "bc6a1a4578ec4bf2803d1eee9aab53ed9c4b5a2722a8b4dea036c3760428a9f7"
 
   url "https://github.com/ziggy42/vetro/releases/download/v#{version}/Vetro-#{version}-arm64.zip"
   name "Vetro"

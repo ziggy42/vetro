@@ -95,7 +95,9 @@ struct NewVMSheet: View {
 
         SharingSectionView(security: $security)
 
-        NetworkAudioSectionView(security: $security)
+        NetworkSectionView(security: $security)
+
+        SoundSectionView(security: $security)
       }
       .formStyle(.grouped)
 
