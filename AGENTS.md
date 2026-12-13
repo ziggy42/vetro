@@ -28,8 +28,8 @@
   configured, and never attach Spice (`consoleDevices`) when clipboard sharing
   is disabled.
 - Enforce `0700` on VM directories and `0600` on configs, sparse disks, NVRAM,
-  thumbnails, slave PTYs (`FD_CLOEXEC`), and `.vetro/vetro.sock` (mutual
-  `getpeereid` same-UID check and 64 KiB payload cap).
+  slave PTYs (`FD_CLOEXEC`), and `.vetro/vetro.sock` (mutual `getpeereid`
+  same-UID check and 64 KiB payload cap).
 - Keep `Vetro.entitlements` minimal: `com.apple.security.virtualization` only.
 
 ## Local-Only Runtime Data
@@ -40,7 +40,9 @@
 ## Product & UI Ethos
 - Keep code lean, readable, and dependency-free.
 - Follow `docs/DESIGN_SYSTEM.md` ("Optical Glass").
-- Single-window workspace (`Window`, no macOS window tabbing) with an
-  auto-hiding Full Screen toolbar.
+- Compact Manager Window (`Window`, Style A borderless inset-hover rows) +
+  dedicated per-VM Console Windows (`WindowGroup(for: UUID.self)`,
+  `tabbingMode = .disallowed`, auto-hiding Full Screen toolbar) + Menu Bar
+  Tray (`MenuBarExtra`, keeping running VMs alive when windows close).
 - Zero technical jargon or redundant chrome: if an element is painted on
   screen, it must earn its keep.

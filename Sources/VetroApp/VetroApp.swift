@@ -1,11 +1,177 @@
 import AppKit
+import Observation
 import SwiftUI
 import VetroCore
 
-/// Handles macOS desktop activation, IPC server lifecycle, sleep/wake, and quit.
+/// Deferred modal presentation queued until ManagerWindowView is attached.
+enum PendingManagerPresentation {
+  case newMachine
+  case settings(VMRuntime)
+  case delete(VMRuntime)
+}
+
+/// Shared UI state and VM actions bridged across Manager, Consoles, and Tray.
+@MainActor
+@Observable
+final class WorkspaceCoordinator {
+  let manager: VMManager
+
+  var showNewMachineSheet = false
+  var settingsVM: VMRuntime?
+  var pendingDeleteVM: VMRuntime?
+  var alertError: String?
+  var isManagerAttached = false
+  var onRevealMainWindow: (() -> Void)?
+
+  private var pendingPresentation: PendingManagerPresentation?
+
+  init(manager: VMManager) {
+    self.manager = manager
+  }
+
+  var hasActiveVM: Bool {
+    manager.vms.contains { $0.state.isActive }
+  }
+
+  func revealMainWindow() {
+    NSApplication.shared.activate(ignoringOtherApps: true)
+    onRevealMainWindow?()
+  }
+
+  func requestManagerPresentation(
+    _ presentation: PendingManagerPresentation,
+    revealManager: () -> Void
+  ) {
+    if isManagerAttached {
+      revealManager()
+      DispatchQueue.main.async { [weak self] in
+        self?.apply(presentation)
+      }
+    } else {
+      pendingPresentation = presentation
+      revealManager()
+    }
+  }
+
+  func flushPendingPresentation() {
+    guard isManagerAttached, let presentation = pendingPresentation else {
+      return
+    }
+    pendingPresentation = nil
+    DispatchQueue.main.async { [weak self] in
+      self?.apply(presentation)
+    }
+  }
+
+  private func apply(_ presentation: PendingManagerPresentation) {
+    switch presentation {
+    case .newMachine:
+      showNewMachineSheet = true
+    case .settings(let vm):
+      settingsVM = vm
+    case .delete(let vm):
+      pendingDeleteVM = vm
+    }
+  }
+
+  func presentError(_ message: String) {
+    if isManagerAttached {
+      alertError = message
+      revealMainWindow()
+      return
+    }
+    NSApplication.shared.activate(ignoringOtherApps: true)
+    let alert = NSAlert()
+    alert.alertStyle = .warning
+    alert.messageText = "Operation Failed"
+    alert.informativeText = message
+    alert.addButton(withTitle: "OK")
+    alert.runModal()
+  }
+
+  func run(
+    for vm: VMRuntime? = nil,
+    when allowedStates: Set<VMState>? = nil,
+    surfaceError: Bool = true,
+    _ operation: @escaping @MainActor () async throws -> Void
+  ) {
+    if let vm, let allowedStates, !allowedStates.contains(vm.state) { return }
+    Task { @MainActor in
+      if let vm, let allowedStates, !allowedStates.contains(vm.state) { return }
+      do {
+        try await operation()
+      } catch {
+        if surfaceError {
+          presentError(error.localizedDescription)
+        }
+      }
+    }
+  }
+
+  func startOrResumeIfNeeded(_ vm: VMRuntime) {
+    switch vm.state {
+    case .paused:
+      run(for: vm, when: [.paused]) { try await vm.resume() }
+    case .stopped, .error:
+      // ConsoleWindowView's stoppedCanvasView surfaces vm.lastError inline.
+      run(for: vm, when: [.stopped, .error], surfaceError: false) {
+        try await vm.start()
+      }
+    default:
+      break
+    }
+  }
+
+  func handleAction(
+    _ vm: VMRuntime,
+    _ action: VMAction,
+    openConsole: (UUID) -> Void,
+    revealManager: () -> Void = {}
+  ) {
+    switch action {
+    case .open:
+      startOrResumeIfNeeded(vm)
+      openConsole(vm.id)
+    case .pause:
+      run(for: vm, when: [.running]) { try await vm.pause() }
+    case .resume:
+      run(for: vm, when: [.paused]) { try await vm.resume() }
+      openConsole(vm.id)
+    case .shutDown:
+      do { try vm.requestStop() } catch {
+        presentError(error.localizedDescription)
+      }
+    case .forceStop:
+      run { try await vm.forceStop() }
+    case .copyIP:
+      if let ip = vm.ipAddress, !ip.isEmpty {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(ip, forType: .string)
+      }
+    case .settings:
+      requestManagerPresentation(.settings(vm), revealManager: revealManager)
+    case .showInFinder:
+      NSWorkspace.shared.activateFileViewerSelecting([
+        manager.store.vmDirectory(for: vm.id)
+      ])
+    case .delete:
+      requestManagerPresentation(.delete(vm), revealManager: revealManager)
+    }
+  }
+
+  func deleteVM(_ vm: VMRuntime) {
+    let targetID = vm.id
+    pendingDeleteVM = nil
+    run { try await self.manager.deleteVM(id: targetID) }
+  }
+}
+
+/// Handles macOS desktop activation, IPC server lifecycle, sleep/wake, Dock
+/// reopen, and graceful quit confirmation while keeping VMs alive in the tray.
 @MainActor
 final class VetroAppDelegate: NSObject, NSApplicationDelegate {
   let manager = VMManager()
+  lazy var coordinator = WorkspaceCoordinator(manager: manager)
   private var ipcServer: IPCServer?
   private var workspaceObservers: [NSObjectProtocol] = []
 
@@ -28,6 +194,17 @@ final class VetroAppDelegate: NSObject, NSApplicationDelegate {
   func applicationShouldTerminateAfterLastWindowClosed(
     _ sender: NSApplication
   ) -> Bool { false }
+
+  func applicationShouldHandleReopen(
+    _ sender: NSApplication,
+    hasVisibleWindows flag: Bool
+  ) -> Bool {
+    NSApplication.shared.activate(ignoringOtherApps: true)
+    if !flag {
+      coordinator.revealMainWindow()
+    }
+    return true
+  }
 
   func applicationWillTerminate(_ notification: Notification) {
     let center = NSWorkspace.shared.notificationCenter
@@ -66,6 +243,7 @@ final class VetroAppDelegate: NSObject, NSApplicationDelegate {
       return .terminateNow
     }
 
+    NSApplication.shared.activate(ignoringOtherApps: true)
     let alert = NSAlert()
     alert.alertStyle = .warning
     alert.messageText =
@@ -132,10 +310,13 @@ private final class FullScreenToolbarDelegateProxy: NSObject, NSWindowDelegate {
   }
 }
 
-/// Configures single-window Full Screen, auto-hiding toolbar, and canvas chrome.
-private struct MainWindowConfigurator: NSViewRepresentable {
+/// Configures window chrome (tabbing disallowed, canvas background, title
+/// visibility lock, optional Full Screen proxy, and weak window capture).
+private struct WindowChromeConfigurator: NSViewRepresentable {
   let titleVisibility: NSWindow.TitleVisibility
   let titlebarSeparatorStyle: NSTitlebarSeparatorStyle
+  let enableFullScreenProxy: Bool
+  var onWindowAttached: (@MainActor (NSWindow) -> Void)? = nil
 
   @MainActor
   final class Coordinator {
@@ -182,8 +363,6 @@ private struct MainWindowConfigurator: NSViewRepresentable {
   private func apply(to window: NSWindow?, coordinator: Coordinator) {
     guard let window else { return }
     coordinator.desiredTitleVisibility = titleVisibility
-    window.collectionBehavior.remove([.fullScreenNone, .fullScreenAuxiliary])
-    window.collectionBehavior.insert(.fullScreenPrimary)
     window.styleMask.insert(.resizable)
     window.tabbingMode = .disallowed
     window.backgroundColor = VetroTheme.canvasNSColor
@@ -191,6 +370,7 @@ private struct MainWindowConfigurator: NSViewRepresentable {
       window.titleVisibility = titleVisibility
     }
     window.titlebarSeparatorStyle = titlebarSeparatorStyle
+    onWindowAttached?(window)
 
     if coordinator.observedWindow !== window {
       coordinator.observedWindow = window
@@ -212,10 +392,14 @@ private struct MainWindowConfigurator: NSViewRepresentable {
       }
     }
 
-    if !(window.delegate is FullScreenToolbarDelegateProxy) {
-      let proxy = FullScreenToolbarDelegateProxy(upstream: window.delegate)
-      coordinator.delegateProxy = proxy
-      window.delegate = proxy
+    if enableFullScreenProxy {
+      window.collectionBehavior.remove([.fullScreenNone, .fullScreenAuxiliary])
+      window.collectionBehavior.insert(.fullScreenPrimary)
+      if !(window.delegate is FullScreenToolbarDelegateProxy) {
+        let proxy = FullScreenToolbarDelegateProxy(upstream: window.delegate)
+        coordinator.delegateProxy = proxy
+        window.delegate = proxy
+      }
     }
   }
 }
@@ -224,9 +408,8 @@ private struct MainWindowConfigurator: NSViewRepresentable {
 struct VetroActions {
   let newMachine: () -> Void
   let openSettings: () -> Void
-  let showGallery: () -> Void
+  let showManager: () -> Void
   let canOpenSettings: Bool
-  let isInConsole: Bool
 }
 
 private struct VetroActionsKey: FocusedValueKey {
@@ -246,37 +429,97 @@ struct VetroApp: App {
 
   var body: some Scene {
     Window("Vetro", id: "main") {
-      WorkspaceWindowView(manager: appDelegate.manager)
-        .frame(minWidth: 760, minHeight: 540)
+      ManagerWindowView(
+        manager: appDelegate.manager,
+        coordinator: appDelegate.coordinator
+      )
+      .frame(minWidth: 400, minHeight: 280)
     }
-    .defaultSize(width: 1_080, height: 700)
+    .defaultSize(width: 480, height: 380)
     .windowToolbarStyle(.unified)
-    .commands { VetroCommands() }
+    .defaultLaunchBehavior(.presented)
+    .restorationBehavior(.disabled)
+    .commands { VetroCommands(coordinator: appDelegate.coordinator) }
+
+    WindowGroup(for: UUID.self) { $vmID in
+      ConsoleWindowView(
+        vmID: vmID,
+        manager: appDelegate.manager,
+        coordinator: appDelegate.coordinator
+      )
+      .frame(minWidth: 760, minHeight: 540)
+    }
+    .defaultSize(width: 1_120, height: 720)
+    .windowToolbarStyle(.unified)
+    .defaultLaunchBehavior(.suppressed)
+    .restorationBehavior(.disabled)
+
+    MenuBarExtra {
+      VetroMenuBarContent(
+        manager: appDelegate.manager,
+        coordinator: appDelegate.coordinator
+      )
+    } label: {
+      VetroMenuBarLabel(coordinator: appDelegate.coordinator)
+    }
+    .menuBarExtraStyle(.menu)
   }
 }
 
-/// Native macOS menu commands for Vetro.
+/// Native macOS menu commands for Vetro (with zero-window coordinator fallback).
 struct VetroCommands: Commands {
+  let coordinator: WorkspaceCoordinator
   @FocusedValue(\.vetroActions) private var actions
+  @Environment(\.openWindow) private var openWindow
 
   var body: some Commands {
     CommandGroup(replacing: .appInfo) {
       Button("About Vetro", action: showAboutPanel)
     }
     CommandGroup(replacing: .newItem) {
-      Button("New Machine…") { actions?.newMachine() }
-        .keyboardShortcut("n", modifiers: .command)
+      Button("New Machine…") {
+        if let actions {
+          actions.newMachine()
+        } else {
+          coordinator.requestManagerPresentation(.newMachine) {
+            revealManager()
+          }
+        }
+      }
+      .keyboardShortcut("n", modifiers: .command)
     }
     CommandGroup(replacing: .appSettings) {
-      Button("Machine Settings…") { actions?.openSettings() }
-        .keyboardShortcut(",", modifiers: .command)
-        .disabled(!(actions?.canOpenSettings ?? false))
+      Button("Machine Settings…") {
+        if let actions {
+          actions.openSettings()
+        } else if let vm = coordinator.manager.vms.first {
+          coordinator.requestManagerPresentation(.settings(vm)) {
+            revealManager()
+          }
+        }
+      }
+      .keyboardShortcut(",", modifiers: .command)
+      .disabled(
+        !(actions?.canOpenSettings ?? !coordinator.manager.vms.isEmpty)
+      )
     }
     CommandMenu("Machine") {
-      Button("Back to Gallery") { actions?.showGallery() }
-        .keyboardShortcut("0", modifiers: .command)
-        .disabled(!(actions?.isInConsole ?? false))
+      Button("Show Machines") {
+        if let actions {
+          actions.showManager()
+        } else {
+          revealManager()
+        }
+      }
+      .keyboardShortcut("0", modifiers: .command)
     }
+  }
+
+  @MainActor
+  private func revealManager() {
+    coordinator.onRevealMainWindow = { openWindow(id: "main") }
+    NSApplication.shared.activate(ignoringOtherApps: true)
+    openWindow(id: "main")
   }
 
   @MainActor
@@ -314,155 +557,176 @@ struct VetroCommands: Commands {
   }
 }
 
-/// Single Vetro window transitioning in-place between Gallery and VM Console.
-struct WorkspaceWindowView: View {
+/// Main Optical Glass VM Manager window hosting ManagerView, sheets, and
+/// destructive delete / error dialogs.
+struct ManagerWindowView: View {
   let manager: VMManager
+  @Bindable var coordinator: WorkspaceCoordinator
 
-  @State private var activeVMID: UUID?
-  @State private var showNewMachineSheet = false
-  @State private var settingsVM: VMRuntime?
-  @State private var pendingDeleteVM: VMRuntime?
-  @State private var alertError: String?
-
-  private var activeVM: VMRuntime? {
-    activeVMID.flatMap { manager.vm(for: $0) }
-  }
+  @Environment(\.openWindow) private var openWindow
 
   var body: some View {
-    Group {
-      if let vm = activeVM {
-        VMConsoleView(
-          vm: vm,
-          onBackToGallery: { activeVMID = nil },
-          onOpenSettings: { settingsVM = vm },
-          onError: { alertError = $0 }
+    ManagerView(
+      manager: manager,
+      onAction: { vm, action in
+        coordinator.handleAction(
+          vm,
+          action,
+          openConsole: { openWindow(value: $0) }
         )
-      } else {
-        GalleryView(
-          manager: manager,
-          onCardAction: handleCardAction,
-          onCreateNew: { showNewMachineSheet = true }
-        )
-      }
-    }
+      },
+      onCreateNew: { coordinator.showNewMachineSheet = true }
+    )
     .background(
-      MainWindowConfigurator(
-        titleVisibility: activeVM == nil ? .hidden : .visible,
-        titlebarSeparatorStyle: activeVM == nil ? .none : .line
+      WindowChromeConfigurator(
+        titleVisibility: .hidden,
+        titlebarSeparatorStyle: .none,
+        enableFullScreenProxy: false
       )
     )
-    .onChange(of: activeVM == nil) { _, isMissing in
-      if isMissing && activeVMID != nil { activeVMID = nil }
+    .onAppear {
+      if coordinator.onRevealMainWindow == nil {
+        coordinator.onRevealMainWindow = { openWindow(id: "main") }
+      }
+      coordinator.isManagerAttached = true
+      coordinator.flushPendingPresentation()
+    }
+    .onDisappear {
+      coordinator.isManagerAttached = false
     }
     .focusedSceneValue(
       \.vetroActions,
       VetroActions(
-        newMachine: { showNewMachineSheet = true },
+        newMachine: { coordinator.showNewMachineSheet = true },
         openSettings: {
-          if let vm = activeVM ?? manager.vms.first { settingsVM = vm }
+          if let vm = manager.vms.first { coordinator.settingsVM = vm }
         },
-        showGallery: { activeVMID = nil },
-        canOpenSettings: activeVM != nil || !manager.vms.isEmpty,
-        isInConsole: activeVM != nil
+        showManager: { openWindow(id: "main") },
+        canOpenSettings: !manager.vms.isEmpty
       )
     )
-    .sheet(isPresented: $showNewMachineSheet) {
-      NewVMSheet(manager: manager) { openVM($0) }
+    .sheet(isPresented: $coordinator.showNewMachineSheet) {
+      NewVMSheet(manager: manager) { vm in
+        coordinator.startOrResumeIfNeeded(vm)
+        openWindow(value: vm.id)
+      }
     }
-    .sheet(item: $settingsVM) { vm in
-      VMSettingsSheet(vm: vm, manager: manager) { pendingDeleteVM = $0 }
+    .sheet(item: $coordinator.settingsVM) { vm in
+      VMSettingsSheet(vm: vm, manager: manager) { target in
+        coordinator.requestManagerPresentation(.delete(target)) {}
+      }
     }
     .confirmationDialog(
-      pendingDeleteVM.map { "Delete \"\($0.config.name)\"?" }
+      coordinator.pendingDeleteVM.map { "Delete \"\($0.config.name)\"?" }
         ?? "Delete Machine?",
-      isPresented: isPresent($pendingDeleteVM),
+      isPresented: Binding.isPresent($coordinator.pendingDeleteVM),
       titleVisibility: .visible
     ) {
       Button("Delete Machine", role: .destructive) {
-        if let vm = pendingDeleteVM { deleteVM(vm) }
+        if let vm = coordinator.pendingDeleteVM { coordinator.deleteVM(vm) }
+      }
+      Button("Cancel", role: .cancel) { coordinator.pendingDeleteVM = nil }
+    } message: {
+      Text(
+        VetroTheme.deleteConfirmationMessage(for: coordinator.pendingDeleteVM))
+    }
+    .alert(
+      "Operation Failed",
+      isPresented: Binding.isPresent($coordinator.alertError)
+    ) {
+      Button("OK", role: .cancel) { coordinator.alertError = nil }
+    } message: {
+      Text(coordinator.alertError ?? "")
+    }
+  }
+}
+
+/// Dedicated per-VM Console window (`WindowGroup(for: UUID.self)`).
+struct ConsoleWindowView: View {
+  let vmID: UUID?
+  let manager: VMManager
+  let coordinator: WorkspaceCoordinator
+
+  @Environment(\.dismiss) private var dismiss
+  @Environment(\.openWindow) private var openWindow
+  @State private var displayController = VMDisplayController()
+  @State private var showSettings = false
+  @State private var pendingDeleteVM: VMRuntime?
+  @State private var consoleError: String?
+
+  private var vm: VMRuntime? {
+    vmID.flatMap { manager.vm(for: $0) }
+  }
+
+  var body: some View {
+    Group {
+      if let vm {
+        VMConsoleView(
+          vm: vm,
+          displayController: displayController,
+          onCloseConsole: { dismiss() },
+          onOpenSettings: { showSettings = true },
+          onError: { consoleError = $0 }
+        )
+        .sheet(isPresented: $showSettings) {
+          VMSettingsSheet(vm: vm, manager: manager) { target in
+            DispatchQueue.main.async {
+              pendingDeleteVM = target
+            }
+          }
+        }
+      } else {
+        Color.black
+      }
+    }
+    .background(
+      WindowChromeConfigurator(
+        titleVisibility: .visible,
+        titlebarSeparatorStyle: .line,
+        enableFullScreenProxy: true,
+        onWindowAttached: { displayController.hostWindow = $0 }
+      )
+    )
+    .onAppear {
+      if vm == nil { dismiss() }
+    }
+    .onChange(of: vm == nil) { _, isMissing in
+      if isMissing { dismiss() }
+    }
+    .focusedSceneValue(
+      \.vetroActions,
+      VetroActions(
+        newMachine: {
+          coordinator.requestManagerPresentation(.newMachine) {
+            openWindow(id: "main")
+          }
+        },
+        openSettings: { showSettings = true },
+        showManager: { openWindow(id: "main") },
+        canOpenSettings: vm != nil
+      )
+    )
+    .confirmationDialog(
+      pendingDeleteVM.map { "Delete \"\($0.config.name)\"?" }
+        ?? "Delete Machine?",
+      isPresented: Binding.isPresent($pendingDeleteVM),
+      titleVisibility: .visible
+    ) {
+      Button("Delete Machine", role: .destructive) {
+        if let target = pendingDeleteVM {
+          pendingDeleteVM = nil
+          coordinator.deleteVM(target)
+          dismiss()
+        }
       }
       Button("Cancel", role: .cancel) { pendingDeleteVM = nil }
     } message: {
-      Text(deleteDialogMessage)
+      Text(VetroTheme.deleteConfirmationMessage(for: pendingDeleteVM))
     }
-    .alert("Operation Failed", isPresented: isPresent($alertError)) {
-      Button("OK", role: .cancel) { alertError = nil }
+    .alert("Operation Failed", isPresented: Binding.isPresent($consoleError)) {
+      Button("OK", role: .cancel) { consoleError = nil }
     } message: {
-      Text(alertError ?? "")
+      Text(consoleError ?? "")
     }
-  }
-
-  // MARK: - Actions
-
-  private func isPresent<T>(_ binding: Binding<T?>) -> Binding<Bool> {
-    Binding(
-      get: { binding.wrappedValue != nil },
-      set: { if !$0 { binding.wrappedValue = nil } }
-    )
-  }
-
-  private func run(
-    for vm: VMRuntime? = nil,
-    when allowedStates: Set<VMState>? = nil,
-    _ operation: @escaping @MainActor () async throws -> Void
-  ) {
-    if let vm, let allowedStates, !allowedStates.contains(vm.state) { return }
-    Task { @MainActor in
-      if let vm, let allowedStates, !allowedStates.contains(vm.state) { return }
-      do {
-        try await operation()
-      } catch {
-        alertError = error.localizedDescription
-      }
-    }
-  }
-
-  private func handleCardAction(_ vm: VMRuntime, _ action: VMCardAction) {
-    switch action {
-    case .open:
-      openVM(vm)
-    case .pause:
-      run(for: vm, when: [.running]) { try await vm.pause() }
-    case .resume:
-      activeVMID = vm.id
-      run(for: vm, when: [.paused]) { try await vm.resume() }
-    case .shutDown:
-      do { try vm.requestStop() } catch {
-        alertError = error.localizedDescription
-      }
-    case .forceStop:
-      run { try await vm.forceStop() }
-    case .settings:
-      settingsVM = vm
-    }
-  }
-
-  private func openVM(_ vm: VMRuntime) {
-    activeVMID = vm.id
-    switch vm.state {
-    case .paused:
-      run(for: vm, when: [.paused]) { try await vm.resume() }
-    case .stopped, .error:
-      run(for: vm, when: [.stopped, .error]) { try await vm.start() }
-    default:
-      break
-    }
-  }
-
-  private func deleteVM(_ vm: VMRuntime) {
-    let targetID = vm.id
-    pendingDeleteVM = nil
-    if activeVMID == targetID { activeVMID = nil }
-    run { try await manager.deleteVM(id: targetID) }
-  }
-
-  private var deleteDialogMessage: String {
-    guard let vm = pendingDeleteVM else { return "" }
-    let detail =
-      vm.diskUsageBytes().map {
-        " (\(VetroTheme.formatBytes($0.allocated)) on disk)"
-      } ?? ""
-    return "This permanently deletes the machine configuration and disk"
-      + "\(detail). This cannot be undone."
   }
 }

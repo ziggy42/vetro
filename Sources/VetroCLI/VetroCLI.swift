@@ -328,10 +328,10 @@ struct VetroCLI {
       try console.reserveClient()
       var pair: [Int32] = [-1, -1]
       guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else {
+        let err = POSIXIO.errorString()
         console.releaseReservation()
-        throw VetroError.operation(
-          "socketpair failed: \(POSIXIO.errorString())"
-        )
+        try? await runtime.forceStop()
+        throw VetroError.operation("socketpair failed: \(err)")
       }
       var one: Int32 = 1
       for fd in pair {

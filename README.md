@@ -4,7 +4,9 @@ A lean, security-first macOS application and CLI for running ARM64 Linux
 desktop VMs on Apple Silicon using Apple's native `Virtualization.framework`.
 
 Zero third-party dependencies. Pure Swift (`SwiftUI`, `AppKit`,
-`Virtualization`). Inspired by GNOME Boxes' clean, uncluttered design.
+`Virtualization`). Compact Optical Glass Manager window, dedicated per-VM
+Console windows, and a macOS Menu Bar tray that keeps running machines alive
+even when windows are closed.
 
 ## Security-First Defaults
 
@@ -16,7 +18,7 @@ Every new VM starts with minimal host exposure:
 | Shared folders | **OFF** | Opt-in per VM, defaulting to **read-only**. Paths are canonicalized and validated against symlinks, traversal, and sensitive host paths (`/`, `/System`, `~`, `~/.ssh`, `Library/Keychains`, `.vetro`, etc.). |
 | Microphone input | **OFF** | Opt-in per VM. Audio output is ON by default. |
 | Network | **NAT** | Explicit **Isolated (No Network)** mode omits the NIC completely. |
-| Storage | **Local `.vetro/` (`0700`)** | All VM configs, disks, EFI NVRAM, thumbnails, and the `0600` IPC socket stay inside `./.vetro/`. |
+| Storage | **Local `.vetro/` (`0700`)** | All VM configs, sparse disks, EFI NVRAM, and the `0600` IPC socket stay inside `./.vetro/`. |
 | Local IPC | **Same-user socket (`0600`)** | `vetro` CLI talks to `Vetro.app` via `.vetro/vetro.sock` with `getpeereid` UID verification and a 64 KiB payload cap. |
 | Entitlements | **Minimal** | Both `build/Vetro.app` and `build/vetro` are ad-hoc signed with `Vetro.entitlements` containing only `com.apple.security.virtualization`. |
 
@@ -79,8 +81,7 @@ Vetro stores all VM runtime data strictly inside the local `.vetro/` directory
     └── <uuid>/          # mode 0700
         ├── config.json  # atomic write, mode 0600
         ├── disk.img     # grows on demand, mode 0600
-        ├── nvram.bin    # per-VM EFI variable store, mode 0600
-        └── thumbnail.png
+        └── nvram.bin    # per-VM EFI variable store, mode 0600
 ```
 
 ## Guest Tips (ARM64 Linux Desktop)
@@ -104,7 +105,7 @@ Vetro stores all VM runtime data strictly inside the local `.vetro/` directory
   sudo systemctl enable --now serial-getty@hvc0
   ```
 - **Opt-in clipboard sharing** (when enabled in VM Settings):
-  Install the Spice guest agent in the Linux guest (`sudo apt install spice-vdagent`).
+  Requires `spice-vdagent` installed inside the machine.
 
 ## Project Structure
 

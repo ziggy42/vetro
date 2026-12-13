@@ -14,10 +14,10 @@ public final class VMRuntime: NSObject, Identifiable {
   public private(set) var lastError: String?
   public private(set) var virtualMachine: VZVirtualMachine?
   public private(set) var serialConsole: SerialConsole?
-  public private(set) var thumbnailData: Data?
 
   private let store: VMStore
   private var shutdownHintTask: Task<Void, Never>?
+  @ObservationIgnored private var ipCache: (value: String?, fetchedAt: Date)?
 
   public var attachedISOName: String? {
     config.isoPath.map { URL(fileURLWithPath: $0).lastPathComponent }
@@ -28,14 +28,19 @@ public final class VMRuntime: NSObject, Identifiable {
       config.security.networkMode == .nat,
       let mac = config.macAddress
     else { return nil }
-    return DHCPResolver.ipAddress(forMAC: mac)
+    let now = Date()
+    if let cached = ipCache, now.timeIntervalSince(cached.fetchedAt) < 2.0 {
+      return cached.value
+    }
+    let resolved = DHCPResolver.ipAddress(forMAC: mac)
+    ipCache = (resolved, now)
+    return resolved
   }
 
   public init(config: VMConfig, store: VMStore) {
     self.id = config.id
     self.config = config
     self.store = store
-    self.thumbnailData = store.loadThumbnail(for: config.id)
     super.init()
   }
 
@@ -53,6 +58,7 @@ public final class VMRuntime: NSObject, Identifiable {
     var bootConfig = config
     if store.ejectMissingISOIfNeeded(&bootConfig) { config = bootConfig }
     lastError = nil
+    ipCache = nil
     clearShutdownRequested()
     state = .starting
 
@@ -199,11 +205,6 @@ public final class VMRuntime: NSObject, Identifiable {
     config = normalized
   }
 
-  public func saveThumbnail(_ pngData: Data) {
-    thumbnailData = pngData
-    try? store.saveThumbnail(pngData, for: id)
-  }
-
   public func reconfigureDisplay(width: Int, height: Int) {
     guard state == .running,
       let display = virtualMachine?.graphicsDevices.first?.displays.first
@@ -265,6 +266,7 @@ public final class VMRuntime: NSObject, Identifiable {
 
   private func teardown(state newState: VMState, error: String?) {
     clearShutdownRequested()
+    ipCache = nil
     serialConsole?.close()
     serialConsole = nil
     virtualMachine = nil

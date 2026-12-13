@@ -89,7 +89,7 @@ struct VMSettingsSheet: View {
                       + "(\(VetroTheme.formatBytes(usage.allocated)) on disk)"
                   )
                   .font(.caption.monospacedDigit())
-                  Button("Reveal in Finder", systemImage: "folder") {
+                  Button("Show in Finder", systemImage: "folder") {
                     NSWorkspace.shared.activateFileViewerSelecting([
                       manager.store.vmDirectory(for: vm.id)
                     ])
@@ -142,7 +142,7 @@ struct VMSettingsSheet: View {
       .padding(.horizontal, 20)
       .padding(.vertical, 12)
     }
-    .frame(width: 540, height: 610)
+    .frame(width: 460, height: 580)
     .task(id: vm.state) {
       currentIPAddress = vm.ipAddress
       guard vm.state == .running || vm.state == .paused else { return }

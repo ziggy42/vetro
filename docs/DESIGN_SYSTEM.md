@@ -1,73 +1,56 @@
 # Vetro Design System — "Optical Glass"
 
-**Vetro** (*glass*) is a pure-Swift, native macOS application for running isolated desktop virtual machines. This specification defines one cohesive visual language across Vetro's **App Icon**, **Color & Surface System**, **Window Chrome**, **Control Grammar**, **Typography**, and **Motion** — 100% native SwiftUI, zero external dependencies.
+**Vetro** (*glass*) is a pure-Swift, native macOS application for running isolated ARM64 virtual machines. This specification defines one cohesive visual language across Vetro's **App Icon**, **Color & Surface System**, **Window Chrome**, **Control Grammar**, **Typography**, and **Motion** — 100% native SwiftUI, zero external dependencies.
 
 ---
 
 ## 1. Design North Star: Optical Glass
 
-Vetro's aesthetic draws from precision optics (Leica, Braun, blown glass) and modern native macOS craft (Things 3, Linear, Bear, Craft, Apple Freeform) — **never** muddy neon "glassmorphism" and **never** stark developer wireframes.
+Vetro's aesthetic draws from precision optics (Leica, Braun, blown glass) and modern native macOS craft (Things 3, Transmission, Linear, Apple System Settings) — **never** muddy neon "glassmorphism" and **never** stark developer wireframes.
 
-1. **Almost Invisible Until Light Hits an Edge**: Surfaces stay quiet and achromatic; hierarchy comes from subtle tonal separation, crisp dual shadows, and hairline specular rims rather than heavy borders or hard divider lines.
-2. **One Continuous Canvas (Gallery)**: The Gallery window is a single uninterrupted surface from the top edge under the traffic lights to the bottom edge — no harsh horizontal divider slicing off the toolbar.
-3. **One Shape Law**: **Containers are concentric rounded rectangles. Floating chrome actions are circles & capsules. Form sheets use pure native macOS system controls.**
+1. **Almost Invisible Until Light Hits an Edge**: Surfaces stay quiet and achromatic; hierarchy comes from subtle tonal separation, rounded inset hover pills, and hairline specular rims rather than heavy borders or divider lines.
+2. **One Continuous Canvas (Manager)**: The Manager window is a single uninterrupted surface from the top edge under the traffic lights to the bottom edge — zero toolbar hairline and zero row dividers.
+3. **One Shape Law**: **List rows and grouped wells are concentric rounded rectangles. Floating chrome actions are circles & capsules. Form sheets use pure native macOS system controls.**
 4. **Color Means Something**: 98% of the UI is calm optical neutral. System accent blue signals primary action/focus; green signals running; amber signals paused/transitioning states and Settings security notices; cool-crystal optical refraction is reserved *exclusively* for the App Icon and Empty State Sliding Panes.
 
 ---
 
 ## 2. Color & Surface System (Light & Dark Native)
 
-Rather than placing `#FFFFFF` cards onto a `#FFFFFF` window (which forces harsh borders), Vetro uses a disciplined **4-step Optical Surface Ladder** across Light and Dark modes.
-
 | Token | Role | Light Mode | Dark Mode |
 | --- | --- | --- | --- |
-| `surface.canvas` | Gallery window background (flows seamlessly under toolbar) | `#F4F5F7` *(cool porcelain)* | `#14161A` *(smoked obsidian)* |
-| `surface.card` | Solid elevated VM card surface *(no wasted material blur)* | `#FFFFFF` | `#1E2128` |
-| `surface.cardHover` | Hovered VM card surface | `#FFFFFF` *(lifted shadow)* | `#242831` *(brightened rim)* |
-| `surface.recess` | Unbooted preview well / subtle grouped inset | `#E9ECF1` | `#0E1014` |
+| `surface.canvas` | Manager window background (flows seamlessly under toolbar) | `#F4F5F7` *(cool porcelain)* | `#14161A` *(smoked obsidian)* |
+| `surface.rowHover` | Style A inset hover pill (`12 pt` radius) | `primary @ 4%` | `primary @ 5.5%` |
+| `surface.rowActive` | Running / paused row pill wash | `green` / `orange @ 8%` | `green` / `orange @ 11%` |
 | `surface.console` | Backdrop behind `VZVirtualMachineView` | `#000000` *(always pure black)* | `#000000` |
-| `surface.overlay` | True translucent overlays over real content (hover pill, paused screen, pointer hint) | `.regularMaterial` / `.ultraThinMaterial` | `.regularMaterial` / `.ultraThinMaterial` |
-| `stroke.card` | Card hairline rim (`1 pt` vertical gradient) | Top `black @ 6%` → bottom `black @ 11%` (+ `white` inner top gleam) | Top `white @ 18%` → bottom `white @ 6%` |
-| `stroke.focus` | Hovered or keyboard-selected card rim | `.accentColor @ 45%` | `.accentColor @ 55%` |
+| `surface.overlay` | Translucent overlays over real content (paused screen, input hint) | `.regularMaterial` / `.ultraThinMaterial` | `.regularMaterial` / `.ultraThinMaterial` |
 | `text.primary` | Window titles, VM names | `.primary` (`#181A1F`) | `.primary` (`#F3F5F8`) |
-| `text.secondary` | Calm Line 2 status, exception text (`Shared folder`, `Offline`, `Mic on`), form labels | `.secondary` (`#5E6470`) | `.secondary` (`#949BA8`) |
+| `text.secondary` | Calm Line 2 status, host-sharing flags (`Clipboard on`, `Shared folder`, `Mic on`), form labels | `.secondary` (`#5E6470`) | `.secondary` (`#949BA8`) |
 | `text.tertiary` | Quiet empty hints, inactive captions | `.tertiary` (`#8E95A2`) | `.tertiary` (`#636A77`) |
-| `accent.primary` | Primary CTA (`+ New Machine`, `Open`), native switches, focus | System `.accentColor` (`#0071E3`) | System `.accentColor` (`#0A84FF`) |
-| `semantic.running` | Live running status dot | `Color.green` | `Color.green` |
+| `accent.primary` | Primary CTA (`+ New Machine`, `Open`, hover `▶ Start`), native switches | System `.accentColor` (`#0071E3`) | System `.accentColor` (`#0A84FF`) |
+| `semantic.running` | Live running status dot & active squircle rim | `Color.green` | `Color.green` |
 | `semantic.caution` | Paused/transitioning status dots & Settings security notices *only* | `Color.orange` | `Color.orange` |
 | `brand.crystal` | *Reserved solely for App Icon & Empty State Sliding Panes* | Ice `#E0F2FE` · Sky `#38BDF8` · Slate `#94A3B8` | Ice `#BAE6FD` · Sky `#38BDF8` · Slate `#455064` |
 
-### Curated Optical-Neutral Unbooted Placeholders
-Replace random HSV UUID rainbow gradients with a curated 4-step neutral optical wash (varying gently by VM UUID hash so adjacent unbooted cards feel quietly distinct without ever breaking the 98%-neutral palette):
-- **Light Mode**: Cool Mist (`#ECEFF4 → #E2E7EF`), Pearl Quartz (`#EFEFF3 → #E5E7EE`), Soft Slate (`#EAEEF3 → #DFE5ED`), Warm Alabaster (`#F0F0EE → #E6E7E4`).
-- **Dark Mode**: Smoked Slate (`#191D24 → #12151B`), Deep Graphite (`#1C1E24 → #13151A`), Cool Charcoal (`#171C23 → #10141A`), Obsidian Mist (`#1B1D22 → #131418`).
-
-### Elevation & Shadow Scale
-- **Resting Card**: Light `black @ 6%, radius 10, y 3` + tight contact `black @ 3%, radius 2, y 1` · Dark `black @ 28%, radius 14, y 6` (`white @ 10% → 5%` rim).
-- **Card Restraint**: Cards remain completely still on hover (zero hover lift/scale animations).
-
 ---
 
-## 3. Window Chrome & Toolbar Architecture
+## 3. Window Chrome, Console & Menu Bar Architecture
 
-Vetro separates its two window roles cleanly (supporting multi-window + native macOS window tabbing):
+Vetro separates three focused surfaces (with `tabbingMode = .disallowed` across all windows):
 
-### A. Gallery Window — Seamless Borderless Canvas
-- **Zero hard horizontal toolbar divider** cutting across the window.
-- Implementation: `.windowToolbarStyle(.unified)` + `.toolbarBackground(.hidden, for: .windowToolbar)` (with `window.toolbar?.showsBaselineSeparator = false`) directly over `surface.canvas`.
-- **Contents**:
-  - **Left**: Traffic lights + `Vetro` (`14.5 pt` Semibold).
-  - **Center**: Empty (breathes seamlessly into the porcelain/obsidian canvas).
-  - **Right**: Native SwiftUI `.searchable` (shown when `vms.count >= 2`) + prominent accent capsule **`+ New Machine`** (`⌘N`).
-- When scrolling 5+ VMs, cards glide softly beneath a gentle top scroll-edge fade (`.scrollEdgeEffectStyle(.soft, for: .top)` on macOS 26+, subtle top fade mask fallback on macOS 15).
+### A. Manager Window — Seamless Borderless Canvas
+- Compact default (`480 × 380 pt`, freely resizable) with **zero toolbar hairline** (`titlebarSeparatorStyle = .none`) and hidden titlebar text (`window.titleVisibility = .hidden`, while `.navigationTitle("Vetro")` populates the Window menu and Mission Control).
+- **Right**: Accent-blue **`+ New Machine`** (`⌘N`) capsule with `.sharedBackgroundVisibility(.hidden)` on macOS 26+ (zero double-platter).
+- Closing the Manager window keeps running machines alive silently in the Menu Bar tray.
 
-### B. VM Console Window — Grounded Non-Overlapping Chrome
-- Guest operating systems place their top panel directly at `y = 0`. Never extend guest video behind a translucent toolbar!
-- Uses a compact, grounded native titlebar (`~38–40 pt`, supporting native macOS tabbing `tabbingMode = .preferred`) separated cleanly from the `#000000` guest display by a single `0.5 pt` hairline — zero guest bar clipping.
-- **Layout** (plain identity left, empty drag middle, one unified action cluster right):
-  - **Left**: Standalone circular `<` button (focus/open Gallery) + plain title text `🐧 Ubuntu Desktop` *(no pill around non-interactive text; quiet secondary `Paused` label only when paused; never repeat `"Vetro"` or a redundant green dot while running)*.
-  - **Center**: *Completely empty* (clean window-drag handle, zero clash with the guest desktop's centered clock).
-  - **Right**: **One grouped `ToolbarItemGroup`** housing `⏸` (Pause/Resume), `⏻▾` (Shut Down / Restart / Force Stop), and `⚙` (Settings, including ISO attach/eject) — forming a single unified glass capsule cluster on macOS 26+ rather than scattered loose circles.
+### B. Dedicated VM Console Window — Grounded Non-Overlapping Chrome
+- Opened per VM (`WindowGroup(for: UUID.self)`, `1120 × 720 pt` default, `.fullScreenPrimary`).
+- Guest operating systems place their top panel at `y = 0`, so guest video never extends behind a translucent toolbar in windowed mode (`titlebarSeparatorStyle = .line`); Full Screen uses `[.fullScreen, .autoHideMenuBar, .autoHideDock, .autoHideToolbar]` for edge-to-edge display.
+- **Layout**: Plain `🐧 Ubuntu Desktop` title on the left (quiet `Paused` subtitle only when paused), completely empty center drag area, and one right-side action cluster (`⏸` Pause/Resume, `⏻▾` Shut Down / Restart / Force Stop, `⚙` Settings).
+
+### C. macOS Menu Bar Tray (`MenuBarExtra`)
+- `18 × 18 pt` monochrome template Sliding Panes icon (`isTemplate = true`).
+- Mirrors the exact quick actions of every Manager `⋯` menu (`VMQuickActionsMenuContent`: `Open`/`Start`, `Pause`/`Resume`, `Shut Down`, `Force Stop`, `Copy IP Address`, `Settings…`, `Show in Finder`, `Delete…`) plus `Show Machines`, `New Machine…`, and `Quit Vetro`.
 
 ---
 
@@ -75,53 +58,41 @@ Vetro separates its two window roles cleanly (supporting multi-window + native m
 
 > **Containers are concentric rounded rectangles. Floating chrome actions are circles & capsules. Form sheets use pure native macOS system controls.**
 
-### Floating Window Chrome (Gallery & Console)
-- **Icon-Only Actions**: Circular (`<`, card `⋯`) or grouped inside one capsule `ToolbarItemGroup` (`⏸`, `⏻▾`, `⚙`).
-- **Labelled Primary Actions**: Capsule (`.buttonBorderShape(.capsule)`) — `+ New Machine`, card `Open` / `Start`.
-- **Search & Inline Switches**: Native macOS `.searchable` capsule and native `Toggle(.switch)`.
+### Manager List — Style A (Borderless Inset-Hover Rows)
+Rows live inside a centered readable column (`maxWidth: 640 pt`, zero toolbar hairline, zero row divider lines):
 
-### Form Sheets (`NewVMSheet`, `VMSettingsSheet`)
-- Use **100% native macOS system controls** (`FormStyle(.grouped)`, standard system push buttons for `Cancel`, `Choose ISO…`, `Create & Start`) so primary and secondary sheet actions never clash in border geometry.
+| Element | Radius | Details |
+| --- | --- | --- |
+| **VM List Row Pill** | `12 pt` | `64 pt` height, transparent at rest; subtle hover pill or emerald/amber active wash |
+| **Optical Glass Squircle** | `10 pt` | `38 × 38 pt` icon container on every row (illuminated rim when running/paused) |
+| **Grouped Sheet Well** | `12 pt` | Native macOS `.formStyle(.grouped)` inside `460 × 580 pt` sheets (`NewVMSheet`, `VMSettingsSheet`) |
 
-### Containers (Concentric Continuous Rounded Rectangles)
-Every nested container obeys `innerRadius = outerRadius - inset` with `style: .continuous`, arranged in a single unified top-left `LazyVGrid` (fixed `328 pt` card columns, `20 pt` gutters, `28 pt` horizontal padding, `1080 × 700 pt` default window):
-
-| Element | Outer Radius | Inset / Padding | Inner Radius |
-| --- | --- | --- | --- |
-| **VM Card (Unified Grid)** | `16 pt` | `6 pt` bezel | `10 pt` (`16:10` preview) |
-| **Grouped Sheet Well** | `12 pt` | `12–16 pt` | — |
-
-### Spacing & Card Footer Restraint
-Strict `4 pt` base grid (`4 / 8 / 12 / 16 / 20 / 24 / 32 / 48 pt`).
-Card footer stays strictly **at most 2 lines** below the `16:10` preview (unbooted cards show a calm Optical Glass recessed screen with no duplicate emoji or raw `.iso` filename):
-- **Line 1**: Bare single emoji + VM Name + prominent blue `▶ Start` / `Open` capsule & circular `⋯`.
-- **Line 2**: Calm status dot/text + opted-in exception labels in `text.secondary` (`Clipboard on`, `Shared folder`, `Offline`, `Mic on`).
+Each row stays strictly **2 lines**:
+- **Line 1**: `38 × 38 pt` Optical Glass squircle + VM Name + fixed `74 × 26 pt` App-Store tinted-to-solid hover `▶ Start` / solid `Open` capsule & circular `⋯`.
+- **Line 2**: Calm status dot/text + opted-in host-sharing labels in `text.secondary` (`Clipboard on`, `Shared folder`, `Mic on`).
 
 ---
 
 ## 5. Typography Scale (100% SF Pro)
 
-Keep every view to at most 3–4 clear sizes:
-
 | Role | Style | Size / Weight | Color |
 | --- | --- | --- | --- |
 | Window / Console Title | `.headline` | `14.5 pt` Semibold | `text.primary` |
-| VM Card Title | `.headline` | `14.5 pt` Semibold | `text.primary` |
+| VM Row Title | `.headline` | `14.5 pt` Semibold | `text.primary` |
 | Empty State Title | `.title3` | `16 pt` Medium | `text.primary` |
-| Card Line 2 / Form Body | `.subheadline` | `12.5–13 pt` Regular | `text.secondary` |
-| Console Pointer Hint | `.caption` | `12 pt` Medium | High-contrast over `surface.overlay` |
+| Row Line 2 / Form Body | `.subheadline` | `12.5–13 pt` Regular | `text.secondary` |
+| Console Input Hint | `.caption` | `12 pt` Medium | High-contrast over `surface.overlay` |
 
 ---
 
 ## 6. Motion & Tactility Rules
 
-- **Still by Default (`0%` idle CPU)**: Gallery, Console chrome, Cards, and Settings sheets remain completely still at rest.
-- **Tactile Feedback**: `.spring(response: 0.24, dampingFraction: 0.85)` for card hover lift (`scale 1.008`), press feedback, and layout transitions.
-- **Hover-Only Interactive Optics (`0%` idle CPU)**: The Empty State **Sliding Panes** graphic (`OpticalGlassTileView`) stays completely still at rest and responds smoothly to mouse hover across the empty canvas with opposite depth parallax, subtle `±4°` 3D tilt, skylight bloom tracking, and live frosted Snell's Law overlap refraction — disabled automatically under `accessibilityReduceMotion`.
+- **Still by Default (`0%` idle CPU)**: Manager rows, Console chrome, and Settings sheets remain completely still at rest (no hover lift or bounce).
+- **Hover-Only Interactive Optics (`0%` idle CPU)**: The Empty State **Sliding Panes** graphic (`OpticalGlassTileView`, `172 × 108 pt` panes) stays completely still at rest and responds smoothly to mouse hover across the empty canvas with opposite depth parallax, subtle `±4°` 3D tilt, skylight bloom tracking, and live frosted Snell's Law overlap refraction — disabled automatically under `accessibilityReduceMotion`.
 
 ---
 
 ## 7. App Icon & Empty State — Sliding Panes
 
 - **App Icon (`Resources/AppIcon.png`)**: Deep obsidian-slate macOS squircle framing two overlapping `16:10` architectural glass panes — a rear satin smoked-slate pane behind a translucent cool-crystal front pane with frosted Snell's Law overlap, top-left skylight catchlight, double-bevel rim, and soft exterior caustic glow.
-- **Empty State (`OpticalGlassTileView.swift`)**: Bare, squircle-free lockup of the same two `16:10` overlapping panes floating directly on `surface.canvas`, adapting natively to Light (`#F4F5F7`, daylight silver-slate + frosted ice) and Dark (`#14161A`, satin smoked-slate + cool crystal) modes and naturally foreshadowing the `16:10` VM cards that fill the Gallery.
+- **Empty State (`OpticalGlassTileView.swift`)**: Bare, squircle-free lockup of the same two `16:10` overlapping panes floating directly on `surface.canvas`, adapting natively to Light (`#F4F5F7`, daylight silver-slate + frosted ice) and Dark (`#14161A`, satin smoked-slate + cool crystal) modes.

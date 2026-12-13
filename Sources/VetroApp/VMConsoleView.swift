@@ -23,64 +23,23 @@ final class VetroVMView: VZVirtualMachineView {
   }
 }
 
-/// Holds a weak reference to the active VM display view for scaling info and
-/// on-demand thumbnail snapshots (invoked only on pause, stop, or close).
+/// Holds weak references to the active VM display view and host NSWindow for
+/// scaling info, focus, and Full Screen tracking even when the VM is stopped.
 @MainActor
 final class VMDisplayController {
   weak var vmView: VetroVMView?
+  weak var hostWindow: NSWindow?
 
   var backingScaleFactor: Double {
     let scale =
       vmView?.window?.backingScaleFactor
+      ?? hostWindow?.backingScaleFactor
       ?? NSScreen.main?.backingScaleFactor
       ?? 2.0
     return max(1.0, Double(scale))
   }
 
   func focusDisplay() { vmView?.focusIfPossible() }
-
-  /// Captures a scaled PNG thumbnail of the VM display view, if mounted and
-  /// non-blank (skipping solid-black frames during early boot or uncomposited
-  /// remote surfaces so cards keep their placeholder or last valid frame).
-  func captureThumbnailPNG() -> Data? {
-    guard let view = vmView,
-      view.window != nil,
-      view.bounds.width >= 32,
-      view.bounds.height >= 32,
-      let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)
-    else { return nil }
-    view.cacheDisplay(in: view.bounds, to: rep)
-
-    let scale = min(1.0, 640.0 / max(1, view.bounds.width))
-    let width = max(1, Int((view.bounds.width * scale).rounded()))
-    let height = max(1, Int((view.bounds.height * scale).rounded()))
-    guard let cgImage = rep.cgImage,
-      let ctx = CGContext(
-        data: nil,
-        width: width,
-        height: height,
-        bitsPerComponent: 8,
-        bytesPerRow: width * 4,
-        space: CGColorSpaceCreateDeviceRGB(),
-        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-      )
-    else { return nil }
-
-    ctx.interpolationQuality = .high
-    ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
-
-    guard let raw = ctx.data else { return nil }
-    let bytes = UnsafeBufferPointer(
-      start: raw.assumingMemoryBound(to: UInt8.self),
-      count: width * height * 4
-    )
-    let hasVisiblePixel = stride(from: 0, to: bytes.count, by: 4).contains {
-      bytes[$0] > 6 || bytes[$0 + 1] > 6 || bytes[$0 + 2] > 6
-    }
-    guard hasVisiblePixel, let scaled = ctx.makeImage() else { return nil }
-    return NSBitmapImageRep(cgImage: scaled)
-      .representation(using: .png, properties: [:])
-  }
 }
 
 /// Native NSViewRepresentable hosting Apple's VZVirtualMachineView with
@@ -113,18 +72,23 @@ private struct DisplayResizeKey: Equatable {
   let height: Int
 }
 
-/// Grounded VM Console with non-overlapping titlebar and grouped right cluster.
+/// Dedicated distraction-free VM Console window (grounded titlebar with plain
+/// identity left, empty drag center, and grouped `[⏸ | ⏻▾ | ⚙]` right cluster).
 struct VMConsoleView: View {
   let vm: VMRuntime
-  let onBackToGallery: () -> Void
+  let displayController: VMDisplayController
+  let onCloseConsole: () -> Void
   let onOpenSettings: () -> Void
   let onError: (String) -> Void
 
-  @State private var displayController = VMDisplayController()
-  @State private var showPointerHint = true
+  @State private var showInputHint = true
   @State private var isFullScreen = false
   @State private var wasActiveInConsole = false
   @State private var isRestarting = false
+
+  private var trackedWindow: NSWindow? {
+    displayController.hostWindow ?? displayController.vmView?.window
+  }
 
   var body: some View {
     GeometryReader { proxy in
@@ -149,9 +113,9 @@ struct VMConsoleView: View {
               Text("Shut down requested…")
             }
           }
-        } else if showPointerHint && vm.state == .running {
+        } else if showInputHint && vm.state == .running {
           consoleToast(alignment: .bottomTrailing) {
-            Text("Press ⌃⌥ to release pointer")
+            Text("Press ⌃⌥ to release input")
           }
         }
       }
@@ -178,34 +142,42 @@ struct VMConsoleView: View {
     .task(id: vm.state) {
       guard vm.state == .running else { return }
       displayController.focusDisplay()
-      showPointerHint = true
+      showInputHint = true
       try? await Task.sleep(for: .seconds(3.5))
-      withAnimation(.easeOut(duration: 0.4)) { showPointerHint = false }
+      guard !Task.isCancelled else { return }
+      withAnimation(.easeOut(duration: 0.4)) { showInputHint = false }
     }
     .onChange(of: vm.state) { _, newState in
       if newState.isActive {
         wasActiveInConsole = true
       } else if newState == .stopped && wasActiveInConsole && !isRestarting {
-        onBackToGallery()
+        onCloseConsole()
       }
     }
     .onReceive(
       NotificationCenter.default.publisher(
         for: NSWindow.willEnterFullScreenNotification
       )
-    ) { _ in isFullScreen = true }
+    ) { notification in
+      if let win = trackedWindow, notification.object as? NSWindow === win {
+        isFullScreen = true
+      }
+    }
     .onReceive(
       NotificationCenter.default.publisher(
         for: NSWindow.didExitFullScreenNotification
       )
-    ) { _ in isFullScreen = false }
+    ) { notification in
+      if let win = trackedWindow, notification.object as? NSWindow === win {
+        isFullScreen = false
+      }
+    }
     .onAppear {
       if vm.state.isActive { wasActiveInConsole = true }
-      let window = displayController.vmView?.window ?? NSApp.keyWindow
+      let window = trackedWindow ?? NSApp.keyWindow
       isFullScreen = window?.styleMask.contains(.fullScreen) ?? false
       displayController.focusDisplay()
     }
-    .onDisappear { captureAndSaveThumbnail() }
   }
 
   // MARK: - Overlays
@@ -237,7 +209,7 @@ struct VMConsoleView: View {
         .buttonBorderShape(.capsule)
         .controlSize(.large)
 
-        Button("Back to Gallery", action: onBackToGallery)
+        Button("Close Window", action: onCloseConsole)
           .buttonStyle(.bordered)
           .buttonBorderShape(.capsule)
           .controlSize(.large)
@@ -308,14 +280,6 @@ struct VMConsoleView: View {
 
   @ToolbarContentBuilder
   private var consoleToolbar: some ToolbarContent {
-    ToolbarItem(placement: .navigation) {
-      Button("Gallery", systemImage: "chevron.left") {
-        captureAndSaveThumbnail()
-        onBackToGallery()
-      }
-      .help("Show Gallery (machine stays running)")
-    }
-
     ToolbarItemGroup(placement: .primaryAction) {
       if vm.state == .paused {
         Button("Resume", systemImage: "play.fill") {
@@ -327,9 +291,7 @@ struct VMConsoleView: View {
         .help("Resume virtual machine")
       } else if vm.state == .running {
         Button("Pause", systemImage: "pause.fill") {
-          runAction(when: [.running], captureThumbnail: true) {
-            try await vm.pause()
-          }
+          runAction(when: [.running]) { try await vm.pause() }
         }
         .help("Pause virtual machine")
       } else {
@@ -342,7 +304,6 @@ struct VMConsoleView: View {
 
       Menu("Power", systemImage: "power") {
         Button("Shut Down", systemImage: "power") {
-          captureAndSaveThumbnail()
           do {
             try vm.requestStop()
           } catch {
@@ -352,7 +313,7 @@ struct VMConsoleView: View {
         .disabled(vm.state != .running)
 
         Button("Restart", systemImage: "arrow.clockwise") {
-          runAction(when: [.running, .paused], captureThumbnail: true) {
+          runAction(when: [.running, .paused]) {
             isRestarting = true
             defer { isRestarting = false }
             try await vm.restart()
@@ -363,7 +324,7 @@ struct VMConsoleView: View {
         Divider()
 
         Button("Force Stop", systemImage: "stop.circle", role: .destructive) {
-          runAction(captureThumbnail: true) { try await vm.forceStop() }
+          runAction { try await vm.forceStop() }
         }
         .disabled(!vm.state.isActive)
       }
@@ -376,21 +337,12 @@ struct VMConsoleView: View {
 
   // MARK: - Actions
 
-  private func captureAndSaveThumbnail() {
-    guard vm.state == .running || vm.state == .paused else { return }
-    if let png = displayController.captureThumbnailPNG() {
-      vm.saveThumbnail(png)
-    }
-  }
-
   private func runAction(
     when allowedStates: Set<VMState>? = nil,
-    captureThumbnail: Bool = false,
     _ operation: @escaping @MainActor () async throws -> Void
   ) {
     let isAllowed = { allowedStates?.contains(vm.state) ?? vm.state.isActive }
     guard isAllowed() else { return }
-    if captureThumbnail { captureAndSaveThumbnail() }
     Task { @MainActor in
       guard isAllowed() else { return }
       do {

@@ -108,7 +108,7 @@ struct NewVMSheet: View {
       .padding(.horizontal, 20)
       .padding(.vertical, 12)
     }
-    .frame(width: 540, height: 610)
+    .frame(width: 460, height: 580)
   }
 
   private func selectedISORow(path: String) -> some View {

@@ -2,13 +2,12 @@ import Darwin
 import Foundation
 import Virtualization
 
-/// On-disk storage for Vetro VMs, configs, disks, and thumbnails.
+/// On-disk storage for Vetro VMs, configs, and sparse disks.
 public final class VMStore: Sendable {
   public let baseDirectory: URL
   public let vmsDirectory: URL
 
   private static let maxConfigBytes = 1_048_576
-  private static let maxThumbnailBytes = 16 * 1_048_576
 
   public static func makeEncoder(pretty: Bool = false) -> JSONEncoder {
     let encoder = JSONEncoder()
@@ -103,7 +102,6 @@ public final class VMStore: Sendable {
   public func configURL(for id: UUID) -> URL { vmFile(id, "config.json") }
   public func diskURL(for id: UUID) -> URL { vmFile(id, "disk.img") }
   public func nvramURL(for id: UUID) -> URL { vmFile(id, "nvram.bin") }
-  public func thumbnailURL(for id: UUID) -> URL { vmFile(id, "thumbnail.png") }
 
   /// Auto-ejects a saved ISO if its file no longer exists on disk.
   @discardableResult
@@ -208,24 +206,6 @@ public final class VMStore: Sendable {
       throw VetroError.operation("Virtual machine not found: \(id)")
     }
     try wrap("delete VM \(id)") { try FileManager.default.removeItem(at: dir) }
-  }
-
-  /// Atomically saves a PNG thumbnail preview for a VM with 0600 permissions.
-  public func saveThumbnail(_ pngData: Data, for id: UUID) throws {
-    let dir = vmDirectory(for: id)
-    guard FileManager.default.fileExists(atPath: dir.path) else {
-      throw VetroError.operation("Virtual machine not found: \(id)")
-    }
-    try ensurePrivateDirectory(at: dir)
-    try atomicWritePrivate(pngData, to: thumbnailURL(for: id))
-  }
-
-  /// Loads the saved PNG thumbnail for a VM, if present.
-  public func loadThumbnail(for id: UUID) -> Data? {
-    try? POSIXIO.readRegularFile(
-      at: thumbnailURL(for: id).path,
-      maxBytes: Self.maxThumbnailBytes
-    )
   }
 
   // MARK: - Private helpers

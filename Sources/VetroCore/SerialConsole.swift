@@ -7,6 +7,7 @@ public final class SerialConsole: @unchecked Sendable {
   private static let maxBufferedBytes = 4_096
 
   private let masterFD: Int32
+  private let masterHandle: FileHandle
   private let readHandle: FileHandle
   private let writeHandle: FileHandle
   private let drainQueue = DispatchQueue(
@@ -70,8 +71,10 @@ public final class SerialConsole: @unchecked Sendable {
     try POSIXIO.check(slaveDup >= 0, "dup PTY slave")
 
     ok = true
+    let masterHandle = FileHandle(fileDescriptor: master, closeOnDealloc: true)
     self.slavePath = resolvedSlavePath
     self.masterFD = master
+    self.masterHandle = masterHandle
     self.readHandle = FileHandle(fileDescriptor: slave, closeOnDealloc: true)
     self.writeHandle = FileHandle(
       fileDescriptor: slaveDup, closeOnDealloc: true)
@@ -81,7 +84,10 @@ public final class SerialConsole: @unchecked Sendable {
       queue: drainQueue
     )
     source.setEventHandler { [weak self] in self?.drainMaster() }
-    source.setCancelHandler { Darwin.close(master) }
+    // Keep masterHandle alive until readSource finishes cancelling; together
+    // with `self.masterHandle`, masterFD closes only after both drainMaster()
+    // and all bridgeReservedClient() calls have exited.
+    source.setCancelHandler { _ = masterHandle }
     self.readSource = source
     source.resume()
   }

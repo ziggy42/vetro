@@ -227,7 +227,7 @@ struct HardwareSectionView: View {
         }
         .pickerStyle(.menu)
 
-        Picker("Disk Size (virtual)", selection: $diskSizeGiB) {
+        Picker("Disk Size", selection: $diskSizeGiB) {
           ForEach(diskOptions, id: \.self) { gb in
             Text("\(gb) GB").tag(gb)
           }
@@ -270,7 +270,7 @@ struct SecuritySectionView: View {
             }
             .labelsHidden()
             .pickerStyle(.segmented)
-            .frame(width: 170)
+            .frame(width: 148)
           },
           label: {
             Text("Network")

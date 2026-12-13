@@ -112,21 +112,6 @@ struct VMStoreAndDiskTests {
     }
   }
 
-  @Test func thumbnailRoundTrip() throws {
-    let (tempDir, store) = makeTempStore()
-    defer { try? FileManager.default.removeItem(at: tempDir) }
-
-    let created = try store.create(VMConfig.makeDefault(name: "ThumbVM"))
-    let png = Data([0x89, 0x50, 0x4E, 0x47])
-    try store.saveThumbnail(png, for: created.id)
-
-    #expect(store.loadThumbnail(for: created.id) == png)
-    let attrs = try FileManager.default.attributesOfItem(
-      atPath: store.thumbnailURL(for: created.id).path
-    )
-    #expect((attrs[.posixPermissions] as? NSNumber)?.intValue == 0o600)
-  }
-
   @Test func decodesLegacyJSONWithUnknownDisplayScaleKey() throws {
     let defaultConfig = VMConfig.makeDefault(name: "Scale Test")
     #expect(defaultConfig.displayWidth == 1_680)

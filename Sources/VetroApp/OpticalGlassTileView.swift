@@ -1,18 +1,19 @@
 import SwiftUI
 
 /// Bare floating Sliding Panes empty-state graphic mirroring Vetro's App Icon:
-/// two overlapping 16:10 optical glass panes that rest completely still (0%
-/// idle CPU) and respond smoothly to mouse hover with 3D depth parallax,
-/// skylight tracking, and live frosted Snell's Law overlap refraction.
+/// two overlapping 16:10 optical glass panes suspended over a whisper-soft
+/// studio glow. Rests completely still (0% idle CPU) and responds smoothly to
+/// mouse hover with 3D depth parallax, skylight tracking, and live frosted
+/// Snell's Law overlap refraction.
 struct OpticalGlassTileView: View {
   var pointer: CGPoint = .zero
 
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-  private let paneSize = CGSize(width: 172, height: 108)
-  private let cornerRadius: CGFloat = 16
-  private let paneOffset = CGSize(width: 52, height: 44)
+  private let paneSize = CGSize(width: 148, height: 92)
+  private let cornerRadius: CGFloat = 15
+  private let paneOffset = CGSize(width: 44, height: 38)
 
   var body: some View {
     let isDark = colorScheme == .dark
@@ -24,11 +25,11 @@ struct OpticalGlassTileView: View {
     let halfY = paneOffset.height / 2
     let rearOffset = CGSize(
       width: -halfX - px * 4.5,
-      height: -halfY - py * 4.0
+      height: -halfY - py * 3.5
     )
     let frontOffset = CGSize(
       width: halfX + px * 8.5,
-      height: halfY + py * 7.5
+      height: halfY + py * 7.0
     )
     let relativeRear = CGSize(
       width: rearOffset.width - frontOffset.width,
@@ -36,18 +37,35 @@ struct OpticalGlassTileView: View {
     )
 
     ZStack {
+      // 0. Whisper-soft ambient studio glow suspending the glass in light.
+      RadialGradient(
+        colors: [
+          isDark
+            ? VetroTheme.rgb(0.22, 0.74, 0.97, 0.09)
+            : VetroTheme.rgb(0.055, 0.647, 0.914, 0.045),
+          .clear,
+        ],
+        center: UnitPoint(
+          x: 0.5 + Double(px) * 0.06,
+          y: 0.48 + Double(py) * 0.05
+        ),
+        startRadius: 8,
+        endRadius: 122
+      )
+      .frame(width: 260, height: 184)
+
       // 1. Rear satin 16:10 pane (upper-left).
       rearPane(shape: shape, isDark: isDark)
         .offset(rearOffset)
 
-      // 2. Subtle cool down-right caustic glow under the front crystal pane.
+      // 2. Soft elliptical caustic glow beneath the front crystal pane.
       Ellipse()
-        .fill(VetroTheme.rgb(0.22, 0.74, 0.97, isDark ? 0.25 : 0.15))
-        .frame(width: 112, height: 30)
-        .blur(radius: 18)
+        .fill(VetroTheme.rgb(0.22, 0.74, 0.97, isDark ? 0.24 : 0.14))
+        .frame(width: 96, height: 26)
+        .blur(radius: 16)
         .offset(
-          x: frontOffset.width + 24 + px * 6,
-          y: frontOffset.height + paneSize.height / 2 + 5 + py * 3
+          x: frontOffset.width + 20 + px * 5,
+          y: frontOffset.height + paneSize.height / 2 + 4 + py * 3
         )
 
       // 3. Front translucent crystal pane with live frosted rear overlap.
@@ -69,7 +87,7 @@ struct OpticalGlassTileView: View {
       axis: (x: 0, y: 1, z: 0),
       perspective: 0.45
     )
-    .frame(width: 300, height: 216)
+    .frame(width: 264, height: 186)
     .accessibilityHidden(true)
   }
 
@@ -99,12 +117,12 @@ struct OpticalGlassTileView: View {
       shape
       .fill(rearFill(isDark: isDark))
       .frame(width: paneSize.width, height: paneSize.height)
-      .overlay(shape.strokeBorder(diag(rim), lineWidth: 1.1))
+      .overlay(shape.strokeBorder(diag(rim), lineWidth: 1.05))
       .shadow(
         color: .black.opacity(isDark ? 0.42 : 0.09),
-        radius: isDark ? 16 : 12,
+        radius: isDark ? 15 : 11,
         x: 2,
-        y: isDark ? 9 : 6
+        y: isDark ? 8 : 5
       )
   }
 
@@ -115,8 +133,6 @@ struct OpticalGlassTileView: View {
     relativeRear: CGSize
   ) -> some View {
     let c = VetroTheme.rgb
-    let canvasBase =
-      isDark ? c(0.078, 0.086, 0.102, 1) : c(0.957, 0.961, 0.969, 1)
     let glaze =
       isDark
       ? [
@@ -151,16 +167,14 @@ struct OpticalGlassTileView: View {
     )
 
     return ZStack {
-      // Opaque canvas base occludes the sharp rear pane behind the glass so
-      // only the live blurred refracted copy shows through and shadows stay out.
-      shape.fill(canvasBase)
+      shape.fill(VetroTheme.canvasBackground)
 
-      // Frosted, Snell's-Law-shifted (+3.5 pt) live copy of the rear pane.
+      // Frosted, Snell's-Law-shifted (+3 pt) live copy of the rear pane.
       shape
         .fill(rearFill(isDark: isDark))
         .frame(width: paneSize.width, height: paneSize.height)
-        .offset(x: relativeRear.width + 3.5, y: relativeRear.height + 3.5)
-        .blur(radius: 8.5)
+        .offset(x: relativeRear.width + 3.0, y: relativeRear.height + 3.0)
+        .blur(radius: 7.5)
         .opacity(isDark ? 0.90 : 0.88)
 
       shape.fill(diag(glaze))
@@ -176,8 +190,8 @@ struct OpticalGlassTileView: View {
           x: 0.16 + Double(pointer.x) * 0.14,
           y: 0.14 + Double(pointer.y) * 0.12
         ),
-        startRadius: 3,
-        endRadius: 92
+        startRadius: 2.5,
+        endRadius: 80
       )
 
       // Subtle diagonal skylight sheen shifting smoothly with pointer hover.
@@ -196,21 +210,21 @@ struct OpticalGlassTileView: View {
     }
     .frame(width: paneSize.width, height: paneSize.height)
     .clipShape(shape)
-    .overlay(shape.strokeBorder(diag(outerRim), lineWidth: 1.5))
+    .overlay(shape.strokeBorder(diag(outerRim), lineWidth: 1.4))
     .overlay(
-      RoundedRectangle(cornerRadius: cornerRadius - 2.5, style: .continuous)
-        .inset(by: 2.8)
-        .strokeBorder(diag(innerRim), lineWidth: 0.85)
+      RoundedRectangle(cornerRadius: cornerRadius - 2.2, style: .continuous)
+        .inset(by: 2.5)
+        .strokeBorder(diag(innerRim), lineWidth: 0.8)
     )
     .shadow(
       color: .black.opacity(isDark ? 0.52 : 0.13),
-      radius: isDark ? 18 : 15,
-      x: 5,
-      y: isDark ? 11 : 9
+      radius: isDark ? 16 : 13,
+      x: 4,
+      y: isDark ? 10 : 8
     )
     .shadow(
       color: .black.opacity(isDark ? 0.28 : 0.06),
-      radius: 4,
+      radius: 3.5,
       x: 1,
       y: 2
     )

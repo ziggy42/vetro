@@ -303,16 +303,18 @@ public final class IPCServer: @unchecked Sendable {
     try IPCSocketIO.check(fd >= 0, "create socket")
     _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
 
+    var didBind = false
     var started = false
     defer {
       if !started {
         close(fd)
-        unlinkSocketIfSocket(path)
+        if didBind { unlinkSocketIfSocket(path) }
       }
     }
 
     let bound = try IPCSocketIO.withSockAddr(path: path) { bind(fd, $0, $1) }
     try IPCSocketIO.check(bound == 0, "bind socket at \(path)")
+    didBind = true
 
     var boundStat = stat()
     try IPCSocketIO.check(
