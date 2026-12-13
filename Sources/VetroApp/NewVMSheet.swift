@@ -1,9 +1,11 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import VetroCore
 
 /// Sheet wizard for creating and launching a new virtual machine.
 struct NewVMSheet: View {
   let manager: VMManager
+  let initialISOPath: URL?
   let onCreated: (VMRuntime) -> Void
 
   @Environment(\.dismiss) private var dismiss
@@ -14,10 +16,18 @@ struct NewVMSheet: View {
   @State private var memoryGiB: Int
   @State private var diskSizeGiB: Int
   @State private var selectedISOPath: String?
+  @State private var selectedISOSizeText: String?
+  @State private var showISOImporter = false
   @State private var isoError: String?
   @State private var security: VMSecurityConfig = .default
   @State private var errorMessage: String?
   @State private var autoSuggestedName: String?
+
+  private static let installerImageTypes: [UTType] = {
+    let extensions = ["iso", "img"]
+    let types = extensions.compactMap { UTType(filenameExtension: $0) }
+    return types.isEmpty ? [.diskImage] : types
+  }()
 
   init(
     manager: VMManager,
@@ -25,38 +35,14 @@ struct NewVMSheet: View {
     onCreated: @escaping (VMRuntime) -> Void
   ) {
     self.manager = manager
+    self.initialISOPath = initialISOPath
     self.onCreated = onCreated
     let base = VMConfig.makeDefault()
-    var initialName = base.name
-    var initialEmoji = base.emoji
-    var validatedISOPath: String?
-    var initialISOError: String?
-    var suggestedName: String?
-
-    if let url = initialISOPath {
-      do {
-        let validated = try SecurityValidator.validateISOPath(url.path)
-        validatedISOPath = validated.path
-        if let suggestion = Self.suggestIdentity(
-          for: validated.lastPathComponent
-        ) {
-          initialName = suggestion.name
-          initialEmoji = suggestion.emoji
-          suggestedName = suggestion.name
-        }
-      } catch {
-        initialISOError = error.localizedDescription
-      }
-    }
-
-    _name = State(initialValue: initialName)
-    _emoji = State(initialValue: initialEmoji)
+    _name = State(initialValue: base.name)
+    _emoji = State(initialValue: base.emoji)
     _cpuCount = State(initialValue: base.cpuCount)
     _memoryGiB = State(initialValue: base.memoryGiB)
     _diskSizeGiB = State(initialValue: base.diskSizeGiB)
-    _selectedISOPath = State(initialValue: validatedISOPath)
-    _isoError = State(initialValue: initialISOError)
-    _autoSuggestedName = State(initialValue: suggestedName)
   }
 
   var body: some View {
@@ -71,7 +57,11 @@ struct NewVMSheet: View {
             if let path = selectedISOPath {
               selectedISORow(path: path)
             } else {
-              Button(action: chooseISO) {
+              Button {
+                isoError = nil
+                errorMessage = nil
+                showISOImporter = true
+              } label: {
                 HStack(spacing: 10) {
                   Image(systemName: "opticaldiscdrive")
                     .foregroundStyle(.secondary)
@@ -129,13 +119,26 @@ struct NewVMSheet: View {
       .padding(.vertical, 12)
     }
     .frame(width: 480, height: 500)
+    .fileImporter(
+      isPresented: $showISOImporter,
+      allowedContentTypes: Self.installerImageTypes
+    ) { result in
+      switch result {
+      case .success(let url):
+        applyISO(at: url)
+      case .failure(let error):
+        isoError = error.localizedDescription
+      }
+    }
+    .task(id: initialISOPath) {
+      if let url = initialISOPath {
+        applyISO(at: url)
+      }
+    }
   }
 
   private func selectedISORow(path: String) -> some View {
     let filename = URL(fileURLWithPath: path).lastPathComponent
-    let sizeText = VetroTheme.fileSizeBytes(at: path).map(
-      VetroTheme.formatBytes
-    )
     return HStack(spacing: 8) {
       Image(systemName: "opticaldiscdrive.fill")
         .foregroundStyle(Color.accentColor)
@@ -143,7 +146,7 @@ struct NewVMSheet: View {
         .font(.callout.weight(.medium))
         .lineLimit(1)
         .truncationMode(.middle)
-      if let sizeText {
+      if let sizeText = selectedISOSizeText {
         Text("(\(sizeText))")
           .font(.caption)
           .foregroundStyle(.secondary)
@@ -151,10 +154,15 @@ struct NewVMSheet: View {
           .fixedSize()
       }
       Spacer(minLength: 8)
-      Button("Change") { chooseISO() }
-        .buttonStyle(.borderless)
+      Button("Change") {
+        isoError = nil
+        errorMessage = nil
+        showISOImporter = true
+      }
+      .buttonStyle(.borderless)
       Button(action: {
         selectedISOPath = nil
+        selectedISOSizeText = nil
         isoError = nil
       }) {
         Image(systemName: "xmark.circle.fill")
@@ -165,21 +173,17 @@ struct NewVMSheet: View {
     }
   }
 
-  private func chooseISO() {
+  private func applyISO(at url: URL) {
     isoError = nil
     errorMessage = nil
-    guard
-      let url = VetroTheme.pickPath(
-        title: "Select Installer Image",
-        prompt: "Choose",
-        directories: false
-      )
-    else {
-      return
-    }
     do {
       let validated = try SecurityValidator.validateISOPath(url.path)
       selectedISOPath = validated.path
+      let fileSize = try? validated.resourceValues(forKeys: [.fileSizeKey])
+        .fileSize
+      selectedISOSizeText = fileSize.map {
+        VetroTheme.formatBytes(Int64($0))
+      }
       let canSuggest = name == "Ubuntu Desktop" || name == autoSuggestedName
       if canSuggest,
         let suggestion = Self.suggestIdentity(for: validated.lastPathComponent)

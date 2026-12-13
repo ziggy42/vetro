@@ -42,8 +42,29 @@ public enum POSIXIO: Sendable {
           let err = errno
           if err == EINTR { continue }
           if pollOnWouldBlock && (err == EAGAIN || err == EWOULDBLOCK) {
-            var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
-            if Darwin.poll(&pfd, 1, 1_000) <= 0 { return ETIMEDOUT }
+            let deadline = ContinuousClock.now + .seconds(1)
+            while true {
+              let rem = deadline - .now
+              guard rem > .zero else { return ETIMEDOUT }
+              let ms = Int32(
+                min(
+                  Int64(Int32.max),
+                  max(
+                    1,
+                    rem.components.seconds * 1_000
+                      + rem.components.attoseconds / 1_000_000_000_000_000
+                  )
+                )
+              )
+              var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+              let ready = Darwin.poll(&pfd, 1, ms)
+              if ready < 0 {
+                if errno == EINTR { continue }
+                return errno
+              }
+              if ready == 0 { return ETIMEDOUT }
+              break
+            }
             continue
           }
           return err

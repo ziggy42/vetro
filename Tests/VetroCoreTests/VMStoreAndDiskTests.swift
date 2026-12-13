@@ -237,4 +237,41 @@ struct VMStoreAndDiskTests {
     let secondLoad = try store.load(id: created.id)
     #expect(secondLoad.isoPath == nil)
   }
+
+  @Test func vmFlockPreventsConcurrentLockDeleteAndResize() throws {
+    let (tempDir, store) = makeTempStore()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    var config = VMConfig.makeDefault(name: "Locked Box")
+    config.diskSizeGiB = 10
+    let created = try store.create(config)
+
+    let lock = try store.acquireLock(for: created.id)
+    defer { lock.release() }
+
+    // Lock file must have strict 0600 permissions.
+    let attrs = try FileManager.default.attributesOfItem(
+      atPath: store.lockURL(for: created.id).path
+    )
+    #expect((attrs[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+
+    // Second acquire, delete, and disk resize all fail while locked.
+    #expect(throws: VetroError.self) {
+      _ = try store.acquireLock(for: created.id)
+    }
+    #expect(throws: VetroError.self) {
+      try store.delete(id: created.id)
+    }
+    #expect(throws: VetroError.self) {
+      try DiskImage.resize(
+        at: store.diskURL(for: created.id),
+        newSizeGiB: 12
+      )
+    }
+
+    // Releasing the lock allows both resize and delete cleanly.
+    lock.release()
+    try DiskImage.resize(at: store.diskURL(for: created.id), newSizeGiB: 12)
+    try store.delete(id: created.id)
+  }
 }

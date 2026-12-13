@@ -11,7 +11,7 @@ struct VMSettingsSheet: View {
   @Environment(\.dismiss) private var dismiss
 
   @State private var draft: VMConfig
-  @State private var currentIPAddress: String?
+  @State private var diskUsage: (logical: Int64, allocated: Int64)?
   @State private var errorMessage: String?
 
   private var isActive: Bool {
@@ -27,7 +27,6 @@ struct VMSettingsSheet: View {
     self.manager = manager
     self.onRequestDelete = onRequestDelete
     _draft = State(initialValue: vm.config)
-    _currentIPAddress = State(initialValue: vm.ipAddress)
   }
 
   var body: some View {
@@ -57,7 +56,7 @@ struct VMSettingsSheet: View {
 
         Section(
           content: {
-            if let ip = currentIPAddress {
+            if let ip = vm.ipAddress {
               LabeledContent("IP Address") {
                 HStack(spacing: 6) {
                   Text(ip)
@@ -81,7 +80,7 @@ struct VMSettingsSheet: View {
               }
             }
 
-            if let usage = vm.diskUsageBytes() {
+            if let usage = diskUsage {
               LabeledContent("Storage") {
                 HStack(spacing: 8) {
                   Text(
@@ -144,28 +143,28 @@ struct VMSettingsSheet: View {
       .padding(.vertical, 12)
     }
     .frame(width: 480, height: 640)
+    .task {
+      diskUsage = vm.diskUsageBytes()
+    }
     .task(id: vm.state) {
-      currentIPAddress = vm.ipAddress
+      await vm.refreshIPAddress()
       guard vm.state == .running || vm.state == .paused else { return }
       while !Task.isCancelled {
         try? await Task.sleep(for: .seconds(3))
         guard !Task.isCancelled else { break }
-        currentIPAddress = vm.ipAddress
+        await vm.refreshIPAddress()
       }
     }
   }
 
   private func saveChanges() {
     errorMessage = nil
-    var toSave = draft
-    toSave.isoPath = vm.config.isoPath
+    var toSave = isActive ? vm.config : draft
     if isActive {
-      toSave.cpuCount = vm.config.cpuCount
-      toSave.memoryGiB = vm.config.memoryGiB
-      toSave.diskSizeGiB = vm.config.diskSizeGiB
-      toSave.displayWidth = vm.config.displayWidth
-      toSave.displayHeight = vm.config.displayHeight
-      toSave.security = vm.config.security
+      toSave.name = draft.name
+      toSave.emoji = draft.emoji
+    } else {
+      toSave.isoPath = vm.config.isoPath
     }
     do {
       try manager.updateVM(toSave)

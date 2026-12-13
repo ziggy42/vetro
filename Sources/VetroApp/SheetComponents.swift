@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import VetroCore
 
 /// Shared inline copy button with brief green checkmark feedback.
@@ -9,6 +10,7 @@ struct CopyButton: View {
   var showCopiedLabel: Bool = false
 
   @State private var copied = false
+  @State private var copyCount = 0
 
   var body: some View {
     Button(action: copyValue) {
@@ -25,16 +27,18 @@ struct CopyButton: View {
     }
     .buttonStyle(.plain)
     .help(copied ? "Copied" : helpText)
+    .task(id: copyCount) {
+      guard copyCount > 0 else { return }
+      try? await Task.sleep(for: .seconds(1.8))
+      guard !Task.isCancelled else { return }
+      copied = false
+    }
   }
 
   private func copyValue() {
-    NSPasteboard.general.clearContents()
-    NSPasteboard.general.setString(value, forType: .string)
+    VetroTheme.copyToPasteboard(value)
     copied = true
-    Task { @MainActor in
-      try? await Task.sleep(for: .seconds(1.8))
-      copied = false
-    }
+    copyCount += 1
   }
 }
 
@@ -44,10 +48,8 @@ struct SheetErrorBanner: View {
 
   var body: some View {
     if let message {
-      HStack(spacing: 6) {
-        Image(systemName: "exclamationmark.triangle.fill")
-          .foregroundStyle(.red)
-        Text(message)
+      HStack {
+        Label(message, systemImage: "exclamationmark.triangle.fill")
           .font(.caption)
           .foregroundStyle(.red)
         Spacer()
@@ -273,31 +275,8 @@ struct SecuritySectionView: View {
   var collapsible: Bool = false
 
   @State private var isExpanded = false
+  @State private var showFolderImporter = false
   @State private var folderError: String?
-
-  private var securitySummary: String {
-    if security == .default {
-      return "Isolated by default"
-    }
-    var parts: [String] = []
-    if security.clipboardSharing {
-      parts.append("Clipboard on")
-    }
-    if security.hasSharedFolders {
-      let count = security.sharedFolders.count
-      parts.append(count == 1 ? "1 shared folder" : "\(count) shared folders")
-    }
-    if security.networkMode.isIsolated {
-      parts.append("Isolated")
-    }
-    if !security.audioOutputEnabled {
-      parts.append("Audio off")
-    }
-    if security.microphoneEnabled {
-      parts.append("Mic on")
-    }
-    return parts.isEmpty ? "Customized" : parts.joined(separator: " · ")
-  }
 
   var body: some View {
     Group {
@@ -310,7 +289,7 @@ struct SecuritySectionView: View {
               Text("Security")
                 .font(.body.weight(.medium))
               Spacer(minLength: 8)
-              Text(securitySummary)
+              Text(security.summaryText)
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -332,6 +311,12 @@ struct SecuritySectionView: View {
       }
     }
     .disabled(disabled)
+    .fileImporter(
+      isPresented: $showFolderImporter,
+      allowedContentTypes: [.folder]
+    ) { result in
+      handleFolderSelection(result)
+    }
   }
 
   @ViewBuilder
@@ -381,7 +366,10 @@ struct SecuritySectionView: View {
   @ViewBuilder
   private var sharedFoldersContent: some View {
     LabeledContent("Shared Folders") {
-      Button(action: addSharedFolder) {
+      Button {
+        folderError = nil
+        showFolderImporter = true
+      } label: {
         Image(systemName: "plus")
           .font(.system(size: 12, weight: .semibold))
           .frame(width: 24, height: 24)
@@ -470,49 +458,20 @@ struct SecuritySectionView: View {
     }
   }
 
-  private func addSharedFolder() {
+  private func handleFolderSelection(_ result: Result<URL, Error>) {
     folderError = nil
-    guard
-      let url = VetroTheme.pickPath(
-        title: "Select Folder to Share",
-        prompt: "Share Folder",
-        directories: true
-      )
-    else {
-      return
-    }
     do {
+      let url = try result.get()
       let canonical = try SecurityValidator.validateSharedFolderPath(url.path)
-      let tag = try uniqueMountTag(for: canonical)
+      let tag = try SecurityValidator.uniqueMountTag(
+        for: canonical,
+        existing: Set(security.sharedFolders.map(\.mountTag))
+      )
       security.sharedFolders.append(
         SharedFolderConfig(hostPath: canonical.path, mountTag: tag)
       )
     } catch {
       folderError = error.localizedDescription
     }
-  }
-
-  private func uniqueMountTag(for url: URL) throws -> String {
-    let filtered = url.lastPathComponent.filter {
-      $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_")
-    }
-    var base = filtered.isEmpty ? "share" : filtered
-    if let first = base.first, !(first.isLetter || first.isNumber) {
-      base = "s" + base
-    }
-    base = String(base.prefix(32))
-
-    let existing = Set(security.sharedFolders.map { $0.mountTag.lowercased() })
-    if !existing.contains(base.lowercased()) {
-      return try SecurityValidator.validateMountTag(base)
-    }
-    for suffix in 2... {
-      let tail = "-\(suffix)"
-      let candidate = String(base.prefix(max(1, 32 - tail.count))) + tail
-      if !existing.contains(candidate.lowercased()) {
-        return try SecurityValidator.validateMountTag(candidate)
-      }
-    }
-    return try SecurityValidator.validateMountTag("share")
   }
 }

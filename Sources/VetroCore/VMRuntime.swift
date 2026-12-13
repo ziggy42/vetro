@@ -14,27 +14,53 @@ public final class VMRuntime: NSObject, Identifiable {
   public private(set) var lastError: String?
   public private(set) var virtualMachine: VZVirtualMachine?
   public private(set) var serialConsole: SerialConsole?
+  public private(set) var ipAddress: String?
 
   private let store: VMStore
   private var shutdownHintTask: Task<Void, Never>?
-  @ObservationIgnored private var ipCache: (value: String?, fetchedAt: Date)?
+  @ObservationIgnored private var vmLock: VMLock?
+  @ObservationIgnored private var ipRefreshTask: Task<Void, Never>?
+  @ObservationIgnored private var inactiveWaiters:
+    [UUID: CheckedContinuation<Void, Never>] = [:]
 
   public var attachedISOName: String? {
     config.isoPath.map { URL(fileURLWithPath: $0).lastPathComponent }
   }
 
-  public var ipAddress: String? {
+  public func refreshIPAddress() async {
     guard state == .running || state == .paused,
       config.security.networkMode == .nat,
       let mac = config.macAddress
-    else { return nil }
-    let now = Date()
-    if let cached = ipCache, now.timeIntervalSince(cached.fetchedAt) < 2.0 {
-      return cached.value
+    else {
+      ipAddress = nil
+      return
     }
-    let resolved = DHCPResolver.ipAddress(forMAC: mac)
-    ipCache = (resolved, now)
-    return resolved
+    let currentVM = virtualMachine
+    let resolved = await Task.detached(priority: .utility) {
+      DHCPResolver.ipAddress(forMAC: mac)
+    }.value
+    guard virtualMachine === currentVM,
+      state == .running || state == .paused
+    else { return }
+    ipAddress = resolved
+  }
+
+  public func waitUntilInactive() async {
+    guard state.isActive else { return }
+    let waiterID = UUID()
+    await withTaskCancellationHandler {
+      await withCheckedContinuation { continuation in
+        if !state.isActive || Task.isCancelled {
+          continuation.resume()
+        } else {
+          inactiveWaiters[waiterID] = continuation
+        }
+      }
+    } onCancel: {
+      Task { @MainActor [weak self] in
+        self?.resumeWaiter(id: waiterID)
+      }
+    }
   }
 
   public init(config: VMConfig, store: VMStore) {
@@ -58,12 +84,18 @@ public final class VMRuntime: NSObject, Identifiable {
     var bootConfig = config
     if store.ejectMissingISOIfNeeded(&bootConfig) { config = bootConfig }
     lastError = nil
-    ipCache = nil
+    ipAddress = nil
+    ipRefreshTask?.cancel()
+    ipRefreshTask = nil
     clearShutdownRequested()
     state = .starting
 
     var console: SerialConsole?
+    var lock: VMLock?
+    var startedVM: VZVirtualMachine?
     do {
+      let acquired = try store.acquireLock(for: id)
+      lock = acquired
       let created = try SerialConsole()
       console = created
       let vzConfig = try VZConfigBuilder.build(
@@ -74,18 +106,32 @@ public final class VMRuntime: NSObject, Identifiable {
       )
       let vm = VZVirtualMachine(configuration: vzConfig)
       vm.delegate = self
+      vmLock = acquired
       serialConsole = created
       virtualMachine = vm
+      startedVM = vm
       try await vm.start()
+      guard self.virtualMachine === vm else { return }
       state = .running
 
       var updated = config
       updated.lastStartedAt = Date()
       config = updated
-      try? store.save(updated)
+      if store.vmDirectoryExists(for: id) {
+        try? store.save(updated)
+      }
+      scheduleIPRefresh()
     } catch {
-      console?.close()
-      teardown(state: .error, error: error.localizedDescription)
+      let stillOwnsAttempt =
+        startedVM == nil || self.virtualMachine === startedVM
+      if stillOwnsAttempt {
+        console?.close()
+        lock?.release()
+        teardown(state: .error, error: error.localizedDescription)
+      } else {
+        if serialConsole !== console { console?.close() }
+        if vmLock !== lock { lock?.release() }
+      }
       throw error
     }
   }
@@ -99,6 +145,9 @@ public final class VMRuntime: NSObject, Identifiable {
   public func resume() async throws {
     try await transition(from: .paused, through: .resuming, to: .running) {
       try await $0.resume()
+    }
+    if state == .running {
+      scheduleIPRefresh()
     }
   }
 
@@ -129,6 +178,10 @@ public final class VMRuntime: NSObject, Identifiable {
   /// Immediately powers off the virtual machine.
   public func forceStop() async throws {
     clearShutdownRequested()
+    if state == .stopping {
+      await waitUntilInactive()
+      return
+    }
     guard let vm = virtualMachine else {
       teardown(state: .stopped, error: nil)
       return
@@ -136,8 +189,15 @@ public final class VMRuntime: NSObject, Identifiable {
     state = .stopping
     do {
       try await vm.stop()
-      teardown(state: .stopped, error: nil)
+      if self.virtualMachine === vm {
+        teardown(state: .stopped, error: nil)
+      }
     } catch {
+      if self.virtualMachine !== vm { return }
+      if vm.state == .stopped {
+        teardown(state: .stopped, error: nil)
+        return
+      }
       state = mapVZState(vm.state)
       lastError = error.localizedDescription
       throw error
@@ -164,6 +224,9 @@ public final class VMRuntime: NSObject, Identifiable {
           try await controller.detach(device: device)
         }
       }
+    }
+    guard store.vmDirectoryExists(for: id) else {
+      throw VetroError.operation("Virtual machine no longer exists")
     }
     var updated = config
     updated.isoPath = nil
@@ -237,11 +300,19 @@ public final class VMRuntime: NSObject, Identifiable {
     _ vms: [VMRuntime],
     gracePeriodSeconds: TimeInterval
   ) async {
-    guard !vms.isEmpty, gracePeriodSeconds > 0 else { return }
-    let deadline = Date().addingTimeInterval(gracePeriodSeconds)
-    while Date() < deadline && vms.contains(where: { $0.state.isActive }) {
-      try? await Task.sleep(for: .milliseconds(100))
+    let active = vms.filter { $0.state.isActive }
+    guard !active.isEmpty, gracePeriodSeconds > 0 else { return }
+    let waitTask = Task { @MainActor in
+      for vm in active where vm.state.isActive {
+        await vm.waitUntilInactive()
+      }
     }
+    let timeoutTask = Task {
+      try? await Task.sleep(for: .seconds(gracePeriodSeconds))
+      waitTask.cancel()
+    }
+    await waitTask.value
+    timeoutTask.cancel()
   }
 
   private func transition(
@@ -256,8 +327,10 @@ public final class VMRuntime: NSObject, Identifiable {
     state = mid
     do {
       try await operation(vm)
+      guard self.virtualMachine === vm else { return }
       state = target
     } catch {
+      guard self.virtualMachine === vm else { throw error }
       state = mapVZState(vm.state)
       lastError = error.localizedDescription
       throw error
@@ -266,12 +339,48 @@ public final class VMRuntime: NSObject, Identifiable {
 
   private func teardown(state newState: VMState, error: String?) {
     clearShutdownRequested()
-    ipCache = nil
+    ipRefreshTask?.cancel()
+    ipRefreshTask = nil
+    ipAddress = nil
     serialConsole?.close()
     serialConsole = nil
     virtualMachine = nil
+    vmLock?.release()
+    vmLock = nil
     state = newState
     if let error { lastError = error }
+    resumeAllWaiters()
+  }
+
+  private func scheduleIPRefresh() {
+    ipRefreshTask?.cancel()
+    guard config.security.networkMode == .nat, config.macAddress != nil else {
+      ipRefreshTask = nil
+      return
+    }
+    ipRefreshTask = Task { @MainActor [weak self] in
+      let delays = [0, 2, 5, 10, 20, 35]
+      for delay in delays {
+        if delay > 0 {
+          try? await Task.sleep(for: .seconds(delay))
+        }
+        guard let self, !Task.isCancelled,
+          self.state == .running || self.state == .paused
+        else { return }
+        await self.refreshIPAddress()
+        if self.ipAddress != nil { return }
+      }
+    }
+  }
+
+  private func resumeWaiter(id: UUID) {
+    inactiveWaiters.removeValue(forKey: id)?.resume()
+  }
+
+  private func resumeAllWaiters() {
+    let waiters = inactiveWaiters.values
+    inactiveWaiters.removeAll()
+    for waiter in waiters { waiter.resume() }
   }
 
   private func clearShutdownRequested() {
@@ -342,7 +451,7 @@ public final class VMManager {
 
   private var sleepTask: Task<Void, Never>?
 
-  public var hostResources: HostResources { HostResources.current() }
+  public let hostResources: HostResources = HostResources.current()
 
   public init(store: VMStore = VMStore()) {
     self.store = store
@@ -379,6 +488,7 @@ public final class VMManager {
       try await runtime.forceStop()
     }
     try store.delete(id: id)
+    sleepPausedVMIDs.remove(id)
     vms.removeAll { $0.id == id }
   }
 
@@ -398,20 +508,14 @@ public final class VMManager {
     }
   }
 
-  public func handleHostWillSleep() {
+  @discardableResult
+  public func handleHostWillSleep() -> Task<Void, Never> {
     enqueueSleepOp { await self.pauseRunningForSleep() }
   }
 
-  public func handleHostDidWake() {
+  @discardableResult
+  public func handleHostDidWake() -> Task<Void, Never> {
     enqueueSleepOp { await self.resumeSleepPausedVMs() }
-  }
-
-  public func performHostWillSleep() async {
-    await enqueueSleepOp { await self.pauseRunningForSleep() }.value
-  }
-
-  public func performHostDidWake() async {
-    await enqueueSleepOp { await self.resumeSleepPausedVMs() }.value
   }
 
   @discardableResult
@@ -428,13 +532,14 @@ public final class VMManager {
   }
 
   private func pauseRunningForSleep() async {
-    let runningIDs = Set(vms.filter { $0.state == .running }.map(\.id))
-    sleepPausedVMIDs.formUnion(runningIDs)
+    let runningIDs = vms.filter { $0.state == .running }.map(\.id)
     for id in runningIDs {
       guard let runtime = vm(for: id), runtime.state == .running else {
         continue
       }
-      do { try await runtime.pause() } catch { sleepPausedVMIDs.remove(id) }
+      if (try? await runtime.pause()) != nil {
+        sleepPausedVMIDs.insert(id)
+      }
     }
   }
 
@@ -549,12 +654,9 @@ public enum DHCPResolver: Sendable {
         var ipBuf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
         guard inet_ntop(AF_INET, &addr, &ipBuf, socklen_t(ipBuf.count)) != nil
         else { continue }
-        let ipLen = strnlen(ipBuf, ipBuf.count)
-        let ip = String(
-          decoding: ipBuf[0..<ipLen].map { UInt8(bitPattern: $0) },
-          as: UTF8.self
-        )
-        if isValidIPv4(ip) { return ip }
+        return ipBuf.withUnsafeBufferPointer {
+          String(cString: $0.baseAddress!)
+        }
       }
       return nil
     }

@@ -16,7 +16,6 @@ public enum NetworkMode: String, Codable, Sendable, CaseIterable, Hashable {
   public var displayName: String {
     self == .nat ? "NAT" : "Isolated (No Network)"
   }
-  public var shortLabel: String { self == .nat ? "NAT" : "Isolated" }
   public var isIsolated: Bool { self == .none }
 }
 

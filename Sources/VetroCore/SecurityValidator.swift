@@ -18,10 +18,25 @@ public enum SecurityValidator: Sendable {
     "/private/var/root", "/private/var/run", "/private/var/vm",
   ]
 
-  private static let blockedHomeRelativePaths = [
+  private static let sharedBlockedHomeRelativePaths = [
     ".ssh", ".gnupg", ".aws", ".kube", ".docker", ".config", ".netrc",
     ".vetro", "Library",
   ]
+
+  private static let isoBlockedHomeRelativePaths = [
+    ".ssh", ".gnupg", ".aws", ".kube", ".docker", ".config", ".netrc",
+    "Library",
+  ]
+
+  private static let cachedHome = canonicalizeBestEffort(NSHomeDirectory())
+  private static let cachedSharedBlockedPaths = blockedPaths(
+    home: cachedHome,
+    relative: sharedBlockedHomeRelativePaths
+  )
+  private static let cachedISOBlockedPaths = blockedPaths(
+    home: cachedHome,
+    relative: isoBlockedHomeRelativePaths
+  )
 
   /// Validates and trims a VM display name.
   @discardableResult
@@ -118,6 +133,39 @@ public enum SecurityValidator: Sendable {
       throw VetroError.validation(error.localizedDescription)
     }
     return trimmed
+  }
+
+  /// Derives a unique, validated VirtioFS mount tag for `url` avoiding
+  /// case-insensitive collisions with `existing`.
+  public static func uniqueMountTag(
+    for url: URL,
+    existing: Set<String>
+  ) throws -> String {
+    let raw = url.lastPathComponent.map { ch -> Character in
+      ch.isASCII && (ch.isLetter || ch.isNumber || ch == "-" || ch == "_")
+        ? ch : "-"
+    }
+    var base = String(raw).trimmingCharacters(
+      in: CharacterSet(charactersIn: "-_"))
+    while let first = base.first, !(first.isLetter || first.isNumber) {
+      base.removeFirst()
+    }
+    if base.isEmpty { base = "shared" }
+    base = String(base.prefix(32))
+
+    let existingLower = Set(existing.map { $0.lowercased() })
+    if !existingLower.contains(base.lowercased()) {
+      return try validateMountTag(base)
+    }
+    var suffix = 2
+    while true {
+      let tagSuffix = "-\(suffix)"
+      let candidate = String(base.prefix(32 - tagSuffix.count)) + tagSuffix
+      if !existingLower.contains(candidate.lowercased()) {
+        return try validateMountTag(candidate)
+      }
+      suffix += 1
+    }
   }
 
   /// Canonicalizes and validates a host shared folder path against traversal,
@@ -253,27 +301,47 @@ public enum SecurityValidator: Sendable {
     return String(cString: resolved)
   }
 
-  private static func checkSensitivePaths(
-    _ canonical: String,
-    match: (String, String) -> Bool
-  ) throws {
-    let home = canonicalizeBestEffort(NSHomeDirectory())
-    let blocked =
-      blockedAbsolutePaths
-      + blockedHomeRelativePaths.map {
+  private static func blockedPaths(
+    home: String,
+    relative: [String]
+  ) -> [String] {
+    blockedAbsolutePaths
+      + relative.map {
         canonicalizeBestEffort((home as NSString).appendingPathComponent($0))
       }
+  }
+
+  private static func checkSensitivePaths(
+    _ canonical: String,
+    blocked: [String],
+    match: (String, String) -> Bool
+  ) throws {
     if blocked.contains(where: { match(canonical, $0) }) {
       throw VetroError.validation("Blocked sensitive host path: \(canonical)")
     }
   }
 
-  private static func enforcePathDenylist(_ canonical: String) throws {
-    let home = canonicalizeBestEffort(NSHomeDirectory())
-    if canonical == "/" || canonical.lowercased() == home.lowercased() {
+  internal static func enforcePathDenylist(
+    _ canonical: String,
+    home: String = cachedHome
+  ) throws {
+    let resolvedHome =
+      home == cachedHome ? cachedHome : canonicalizeBestEffort(home)
+    if canonical == "/" || canonical.lowercased() == resolvedHome.lowercased() {
       throw VetroError.validation("Blocked sensitive host path: \(canonical)")
     }
-    try checkSensitivePaths(canonical, match: overlapsSensitivePath)
+    let blocked =
+      resolvedHome == cachedHome
+      ? cachedSharedBlockedPaths
+      : blockedPaths(
+        home: resolvedHome,
+        relative: sharedBlockedHomeRelativePaths
+      )
+    try checkSensitivePaths(
+      canonical,
+      blocked: blocked,
+      match: overlapsSensitivePath
+    )
 
     let defaultData = canonicalizeBestEffort(VMStore.defaultBaseDirectory.path)
     if canonical.split(separator: "/").contains(where: {
@@ -284,9 +352,22 @@ public enum SecurityValidator: Sendable {
   }
 
   /// Blocks attaching another VM's disk or sensitive host files as an ISO
-  /// while keeping `.vetro/isos/` allowed.
-  private static func enforceISOPathDenylist(_ canonical: String) throws {
-    try checkSensitivePaths(canonical, match: isSameOrSubpath)
+  /// while keeping `.vetro/isos/` (including `~/.vetro/isos/`) allowed.
+  internal static func enforceISOPathDenylist(
+    _ canonical: String,
+    home: String = cachedHome
+  ) throws {
+    let resolvedHome =
+      home == cachedHome ? cachedHome : canonicalizeBestEffort(home)
+    let blocked =
+      resolvedHome == cachedHome
+      ? cachedISOBlockedPaths
+      : blockedPaths(home: resolvedHome, relative: isoBlockedHomeRelativePaths)
+    try checkSensitivePaths(
+      canonical,
+      blocked: blocked,
+      match: isSameOrSubpath
+    )
 
     let defaultVMs = canonicalizeBestEffort(
       VMStore.defaultBaseDirectory.appending(path: "vms").path

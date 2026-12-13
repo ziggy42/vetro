@@ -23,37 +23,24 @@ final class VetroVMView: VZVirtualMachineView {
   }
 }
 
-/// Holds weak references to the active VM display view and host NSWindow for
-/// scaling info, focus, and Full Screen tracking even when the VM is stopped.
-@MainActor
-final class VMDisplayController {
-  weak var vmView: VetroVMView?
-  weak var hostWindow: NSWindow?
-
-  var backingScaleFactor: Double {
-    let scale =
-      vmView?.window?.backingScaleFactor
-      ?? hostWindow?.backingScaleFactor
-      ?? NSScreen.main?.backingScaleFactor
-      ?? 2.0
-    return max(1.0, Double(scale))
-  }
-
-  func focusDisplay() { vmView?.focusIfPossible() }
-}
-
 /// Native NSViewRepresentable hosting Apple's VZVirtualMachineView with
 /// controlled 1.5x Retina / 1x non-Retina scaling.
 struct VZDisplayView: NSViewRepresentable {
   let virtualMachine: VZVirtualMachine?
-  let controller: VMDisplayController
+  let isRunning: Bool
+
+  final class Coordinator {
+    var wasRunning = false
+  }
+
+  func makeCoordinator() -> Coordinator { Coordinator() }
 
   func makeNSView(context: Context) -> VetroVMView {
     let view = VetroVMView()
     view.capturesSystemKeys = true
     view.automaticallyReconfiguresDisplay = false
     view.virtualMachine = virtualMachine
-    controller.vmView = view
+    context.coordinator.wasRunning = isRunning
     return view
   }
 
@@ -61,78 +48,90 @@ struct VZDisplayView: NSViewRepresentable {
     if nsView.virtualMachine !== virtualMachine {
       nsView.virtualMachine = virtualMachine
     }
-    controller.vmView = nsView
+    if isRunning && !context.coordinator.wasRunning {
+      nsView.focusIfPossible()
+    }
+    context.coordinator.wasRunning = isRunning
   }
 }
 
-/// Identifies a debounced display resize trigger.
+/// Identifies a debounced display resize trigger (including display scale for
+/// reactive multi-monitor DPI updates).
 private struct DisplayResizeKey: Equatable {
   let state: VMState
   let width: Int
   let height: Int
+  let scale: Double
 }
 
 /// Dedicated distraction-free VM Console window (grounded titlebar with plain
 /// identity left, empty drag center, and grouped `[⏸ | ⏻▾ | ⚙]` right cluster).
 struct VMConsoleView: View {
   let vm: VMRuntime
-  let displayController: VMDisplayController
+  let isFullScreen: Bool
   let onCloseConsole: () -> Void
   let onOpenSettings: () -> Void
   let onError: (String) -> Void
 
+  @Environment(\.displayScale) private var displayScale
+  @State private var displaySize: CGSize = .zero
   @State private var showInputHint = true
-  @State private var isFullScreen = false
   @State private var wasActiveInConsole = false
   @State private var isRestarting = false
-  @State private var isResumeHovered = false
 
-  private var trackedWindow: NSWindow? {
-    displayController.hostWindow ?? displayController.vmView?.window
+  private var resizeKey: DisplayResizeKey {
+    DisplayResizeKey(
+      state: vm.state,
+      width: Int(displaySize.width.rounded()),
+      height: Int(displaySize.height.rounded()),
+      scale: max(1.0, Double(displayScale))
+    )
   }
 
   var body: some View {
-    GeometryReader { proxy in
-      let width = Int(proxy.size.width.rounded())
-      let height = Int(proxy.size.height.rounded())
+    ZStack {
+      if let vzVM = vm.virtualMachine {
+        VZDisplayView(virtualMachine: vzVM, isRunning: vm.state == .running)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else {
+        stoppedCanvasView
+      }
 
-      ZStack {
-        if let vzVM = vm.virtualMachine {
-          VZDisplayView(virtualMachine: vzVM, controller: displayController)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-          stoppedCanvasView
-        }
+      transientStatusOverlay
 
-        transientStatusOverlay
-
-        if vm.isShutdownRequested {
-          consoleToast(alignment: .bottom) {
-            HStack(spacing: 6) {
-              Image(systemName: "power")
-                .font(.system(size: 11, weight: .semibold))
-              Text("Shut down requested…")
-            }
-          }
-        } else if showInputHint && vm.state == .running {
-          consoleToast(alignment: .bottomTrailing) {
-            Text("Press ⌃⌥ to release input")
+      if vm.isShutdownRequested {
+        consoleToast(alignment: .bottom) {
+          HStack(spacing: 6) {
+            Image(systemName: "power")
+              .font(.system(size: 11, weight: .semibold))
+            Text("Shut down requested…")
           }
         }
+      } else if showInputHint && vm.state == .running {
+        consoleToast(alignment: .bottomTrailing) {
+          Text("Press ⌃⌥ to release input")
+        }
       }
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .background(VetroTheme.consoleBackdrop)
-      .task(id: DisplayResizeKey(state: vm.state, width: width, height: height))
-      {
-        guard vm.state == .running else { return }
-        try? await Task.sleep(for: .milliseconds(200))
-        guard !Task.isCancelled, width > 0, height > 0 else { return }
-        let multiplier = min(displayController.backingScaleFactor, 1.5)
-        vm.reconfigureDisplay(
-          width: Int((Double(width) * multiplier).rounded()),
-          height: Int((Double(height) * multiplier).rounded())
-        )
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(VetroTheme.consoleBackdrop)
+    .onGeometryChange(for: CGSize.self) {
+      $0.size
+    } action: {
+      displaySize = $0
+    }
+    .task(id: resizeKey) {
+      let key = resizeKey
+      guard key.state == .running, key.width > 0, key.height > 0 else {
+        return
       }
+      try? await Task.sleep(for: .milliseconds(200))
+      guard !Task.isCancelled else { return }
+      let multiplier = min(key.scale, 1.5)
+      vm.reconfigureDisplay(
+        width: Int((Double(key.width) * multiplier).rounded()),
+        height: Int((Double(key.height) * multiplier).rounded())
+      )
     }
     .ignoresSafeArea(.all, edges: isFullScreen ? .top : [])
     .navigationTitle("\(vm.config.emoji) \(vm.config.name)")
@@ -142,42 +141,17 @@ struct VMConsoleView: View {
     .toolbar { consoleToolbar }
     .task(id: vm.state) {
       guard vm.state == .running else { return }
-      displayController.focusDisplay()
       showInputHint = true
       try? await Task.sleep(for: .seconds(3.5))
       guard !Task.isCancelled else { return }
       withAnimation(.easeOut(duration: 0.4)) { showInputHint = false }
     }
-    .onChange(of: vm.state) { _, newState in
+    .onChange(of: vm.state, initial: true) { _, newState in
       if newState.isActive {
         wasActiveInConsole = true
       } else if newState == .stopped && wasActiveInConsole && !isRestarting {
         onCloseConsole()
       }
-    }
-    .onReceive(
-      NotificationCenter.default.publisher(
-        for: NSWindow.willEnterFullScreenNotification
-      )
-    ) { notification in
-      if let win = trackedWindow, notification.object as? NSWindow === win {
-        isFullScreen = true
-      }
-    }
-    .onReceive(
-      NotificationCenter.default.publisher(
-        for: NSWindow.didExitFullScreenNotification
-      )
-    ) { notification in
-      if let win = trackedWindow, notification.object as? NSWindow === win {
-        isFullScreen = false
-      }
-    }
-    .onAppear {
-      if vm.state.isActive { wasActiveInConsole = true }
-      let window = trackedWindow ?? NSApp.keyWindow
-      isFullScreen = window?.styleMask.contains(.fullScreen) ?? false
-      displayController.focusDisplay()
     }
   }
 
@@ -252,28 +226,12 @@ struct VMConsoleView: View {
         Text(message).font(.headline).foregroundStyle(.white)
 
         if vm.state == .paused {
-          Button(action: resumePausedMachine) {
-            HStack(spacing: 6) {
-              Image(systemName: "play.fill")
-                .font(.system(size: 11, weight: .semibold))
-              Text("Resume")
-                .font(.system(size: 13, weight: .semibold))
-            }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 16)
-            .frame(minWidth: 108, minHeight: 32)
-            .background(
-              Capsule()
-                .fill(Color.accentColor)
-                .overlay(
-                  Capsule()
-                    .fill(Color.white.opacity(isResumeHovered ? 0.14 : 0.0))
-                )
-            )
-            .contentShape(Capsule())
-          }
-          .buttonStyle(.plain)
-          .onHover { isResumeHovered = $0 }
+          Button(
+            "Resume", systemImage: "play.fill", action: resumePausedMachine
+          )
+          .buttonStyle(.borderedProminent)
+          .buttonBorderShape(.capsule)
+          .controlSize(.large)
           .padding(.top, 2)
         }
       }
@@ -371,7 +329,6 @@ struct VMConsoleView: View {
   private func resumePausedMachine() {
     runAction(when: [.paused]) {
       try await vm.resume()
-      displayController.focusDisplay()
     }
   }
 

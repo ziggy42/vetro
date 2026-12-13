@@ -1,10 +1,19 @@
 import Darwin
 import Foundation
+import Synchronization
 import Virtualization
 
 /// Local POSIX PTY backing a VM's Virtio serial console (`hvc0`).
 public final class SerialConsole: @unchecked Sendable {
   private static let maxBufferedBytes = 4_096
+
+  private struct ConsoleState: ~Copyable {
+    var readSource: DispatchSourceRead?
+    var isReserved = false
+    var attachedClientFD: Int32 = -1
+    var recentOutput = Data()
+    var isClosed = false
+  }
 
   private let masterFD: Int32
   private let masterHandle: FileHandle
@@ -14,13 +23,7 @@ public final class SerialConsole: @unchecked Sendable {
     label: "com.vetro.serial.drain",
     qos: .userInteractive
   )
-  private var readSource: DispatchSourceRead?
-
-  private let lock = NSLock()
-  private var isReserved = false
-  private var attachedClientFD: Int32 = -1
-  private var recentOutput = Data()
-  private var isClosed = false
+  private let state = Mutex(ConsoleState())
 
   internal let slavePath: String
 
@@ -43,10 +46,9 @@ public final class SerialConsole: @unchecked Sendable {
     var nameBuf = [CChar](repeating: 0, count: Int(PATH_MAX))
     try POSIXIO.check(
       ptsname_r(master, &nameBuf, nameBuf.count) == 0, "ptsname")
-    let pathBytes = nameBuf[0..<strnlen(nameBuf, nameBuf.count)].map {
-      UInt8(bitPattern: $0)
+    let resolvedSlavePath = nameBuf.withUnsafeBufferPointer { buf in
+      String(cString: buf.baseAddress!)
     }
-    let resolvedSlavePath = String(decoding: pathBytes, as: UTF8.self)
 
     // Lock slave PTY to 0600 BEFORE unlockpt() so group `tty` never has access.
     try POSIXIO.check(
@@ -88,7 +90,7 @@ public final class SerialConsole: @unchecked Sendable {
     // with `self.masterHandle`, masterFD closes only after both drainMaster()
     // and all bridgeReservedClient() calls have exited.
     source.setCancelHandler { _ = masterHandle }
-    self.readSource = source
+    self.state.withLock { $0.readSource = source }
     source.resume()
   }
 
@@ -106,42 +108,42 @@ public final class SerialConsole: @unchecked Sendable {
   }
 
   public func reserveClient() throws {
-    try lock.withLock {
-      if isClosed { throw VetroError.operation("console is closed") }
-      if isReserved {
+    try state.withLock { s in
+      if s.isClosed { throw VetroError.operation("console is closed") }
+      if s.isReserved {
         throw VetroError.operation(
           "another terminal session is already attached")
       }
-      isReserved = true
+      s.isReserved = true
     }
   }
 
   public func releaseReservation() {
-    lock.withLock { if attachedClientFD < 0 { isReserved = false } }
+    state.withLock { s in if s.attachedClientFD < 0 { s.isReserved = false } }
   }
 
   public func bridgeReservedClient(fd clientFD: Int32) {
     var activated = false
     drainQueue.sync {
-      let initial: Data? = lock.withLock {
-        guard !isClosed else {
-          isReserved = false
+      let initial: Data? = state.withLock { s in
+        guard !s.isClosed else {
+          s.isReserved = false
           return nil
         }
-        attachedClientFD = clientFD
-        return recentOutput
+        s.attachedClientFD = clientFD
+        return s.recentOutput
       }
       guard let initial else { return }
       activated = true
       if !initial.isEmpty, POSIXIO.writeAll(fd: clientFD, initial) != 0 {
-        _ = Darwin.shutdown(clientFD, SHUT_RDWR)
+        detachClient(fd: clientFD)
       }
     }
 
     defer {
-      lock.withLock {
-        if attachedClientFD == clientFD { attachedClientFD = -1 }
-        isReserved = false
+      state.withLock { s in
+        if s.attachedClientFD == clientFD { s.attachedClientFD = -1 }
+        s.isReserved = false
       }
       drainQueue.sync {}
     }
@@ -154,7 +156,7 @@ public final class SerialConsole: @unchecked Sendable {
         if errno == EINTR { continue }
         break
       }
-      if n == 0 || lock.withLock({ isClosed }) { break }
+      if n == 0 || state.withLock({ $0.isClosed }) { break }
       if POSIXIO.writeAll(fd: masterFD, buf[0..<n], pollOnWouldBlock: true) != 0
       {
         break
@@ -163,13 +165,13 @@ public final class SerialConsole: @unchecked Sendable {
   }
 
   public func close() {
-    let (clientFD, source): (Int32, DispatchSourceRead?) = lock.withLock {
-      guard !isClosed else { return (-1, nil) }
-      isClosed = true
-      isReserved = false
-      let result = (attachedClientFD, readSource)
-      attachedClientFD = -1
-      readSource = nil
+    let (clientFD, source): (Int32, DispatchSourceRead?) = state.withLock { s in
+      guard !s.isClosed else { return (-1, nil) }
+      s.isClosed = true
+      s.isReserved = false
+      let result = (s.attachedClientFD, s.readSource)
+      s.attachedClientFD = -1
+      s.readSource = nil
       return result
     }
     if clientFD >= 0 { _ = Darwin.shutdown(clientFD, SHUT_RDWR) }
@@ -180,21 +182,30 @@ public final class SerialConsole: @unchecked Sendable {
     try? writeHandle.write(contentsOf: data)
   }
 
+  private func detachClient(fd clientFD: Int32) {
+    state.withLock { s in
+      if s.attachedClientFD == clientFD { s.attachedClientFD = -1 }
+    }
+    _ = Darwin.shutdown(clientFD, SHUT_RDWR)
+  }
+
   private func drainMaster() {
     var buf = [UInt8](repeating: 0, count: 4_096)
     while true {
       let n = POSIXIO.read(fd: masterFD, into: &buf)
       if n <= 0 { break }
       let slice = buf[0..<n]
-      let clientFD: Int32 = lock.withLock {
-        recentOutput.append(contentsOf: slice)
-        if recentOutput.count > Self.maxBufferedBytes {
-          recentOutput.removeFirst(recentOutput.count - Self.maxBufferedBytes)
+      let clientFD: Int32 = state.withLock { s in
+        s.recentOutput.append(contentsOf: slice)
+        if s.recentOutput.count > Self.maxBufferedBytes {
+          s.recentOutput.removeFirst(
+            s.recentOutput.count - Self.maxBufferedBytes
+          )
         }
-        return attachedClientFD
+        return s.attachedClientFD
       }
       if clientFD >= 0, POSIXIO.writeAll(fd: clientFD, slice) != 0 {
-        _ = Darwin.shutdown(clientFD, SHUT_RDWR)
+        detachClient(fd: clientFD)
       }
     }
   }

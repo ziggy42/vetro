@@ -38,11 +38,10 @@ struct IPCAndCLITests {
     #expect((attrs[.posixPermissions] as? NSNumber)?.intValue == 0o600)
 
     let client = IPCClient(socketURL: store.socketURL)
-    #expect(client.isServerRunning())
 
-    // Initial list is empty.
+    // Initial list over single-connect sendIfRunning is empty.
     let emptyResp = try await Task.detached {
-      try client.send(IPCRequest(command: .list))
+      try #require(try client.sendIfRunning(IPCRequest(command: .list)))
     }.value
     #expect(emptyResp.ok)
     #expect(emptyResp.vms?.isEmpty == true)
@@ -91,9 +90,13 @@ struct IPCAndCLITests {
     #expect(deleteResp.ok)
     #expect(manager.vms.isEmpty)
 
-    // Stop unlinks socket cleanly.
+    // Stop unlinks socket cleanly and sendIfRunning returns nil.
     server.stop()
     #expect(!FileManager.default.fileExists(atPath: store.socketURL.path))
+    let offlineResp = try await Task.detached {
+      try client.sendIfRunning(IPCRequest(command: .list))
+    }.value
+    #expect(offlineResp == nil)
   }
 
   @Test
@@ -668,7 +671,7 @@ struct IPCAndCLITests {
     // Simulate server sending JSON handshake line while console is reserved
     // (before activating bridgeReservedClient -> zero interleaving!).
     try console.reserveClient()
-    let handshake = try IPCSocketIO.makeEncoder().encode(
+    let handshake = try VMStore.makeEncoder().encode(
       IPCResponse(ok: true, message: "Connected")
     )
     try IPCSocketIO.writeLine(fd: serverSide, data: handshake)
@@ -687,7 +690,7 @@ struct IPCAndCLITests {
       fd: clientSide,
       maxBytes: IPCConstants.maxPayloadBytes
     )
-    let decoded = try IPCSocketIO.makeDecoder().decode(
+    let decoded = try VMStore.makeDecoder().decode(
       IPCResponse.self,
       from: line
     )

@@ -1,10 +1,13 @@
 import Darwin
 import Foundation
+import Synchronization
 
 /// Wire limits and defaults for local Vetro Unix-socket IPC.
 public enum IPCConstants: Sendable {
   public static let maxPayloadBytes = 64 * 1_024
   public static let ioTimeoutSeconds = 5
+  public static let mutationTimeoutSeconds = 20
+  public static let consoleWriteTimeoutSeconds = 3
   public static let maxConcurrentClients = 32
 }
 
@@ -99,6 +102,13 @@ public struct CreateVMParams: Codable, Sendable, Equatable {
 public enum IPCCommand: String, Codable, Sendable {
   case list, info, create, start, pause, resume, stop, forceStop, delete
   case attachConsole
+
+  internal var isLifecycleMutation: Bool {
+    switch self {
+    case .start, .pause, .resume, .stop, .forceStop, .delete, .create: true
+    case .list, .info, .attachConsole: false
+    }
+  }
 }
 
 /// Newline-delimited JSON request envelope.
@@ -151,46 +161,67 @@ public struct IPCClient: Sendable {
   public let socketURL: URL
   public let maxPayloadBytes: Int
   public let ioTimeoutSeconds: Int
+  public let mutationTimeoutSeconds: Int
 
   public init(
     socketURL: URL = VMStore().socketURL,
     maxPayloadBytes: Int = IPCConstants.maxPayloadBytes,
-    ioTimeoutSeconds: Int = IPCConstants.ioTimeoutSeconds
+    ioTimeoutSeconds: Int = IPCConstants.ioTimeoutSeconds,
+    mutationTimeoutSeconds: Int = IPCConstants.mutationTimeoutSeconds
   ) {
     self.socketURL = socketURL
     self.maxPayloadBytes = maxPayloadBytes
     self.ioTimeoutSeconds = ioTimeoutSeconds
-  }
-
-  public func isServerRunning() -> Bool {
-    IPCSocketIO.isListening(socketPath: socketURL.path)
+    self.mutationTimeoutSeconds = mutationTimeoutSeconds
   }
 
   public func send(_ request: IPCRequest) throws -> IPCResponse {
+    let timeout = timeoutSeconds(for: request.command)
     let fd = try IPCSocketIO.connect(
       path: socketURL.path,
-      timeoutSeconds: ioTimeoutSeconds
+      timeoutSeconds: timeout
     )
     defer { close(fd) }
-    return try exchange(request, fd: fd).response
+    return try exchange(request, fd: fd, timeoutSeconds: timeout).response
+  }
+
+  /// Sends `request` in a single connect when `Vetro.app` is listening, or
+  /// returns `nil` if no server is listening (`ENOENT` / `ECONNREFUSED`).
+  public func sendIfRunning(_ request: IPCRequest) throws -> IPCResponse? {
+    let timeout = timeoutSeconds(for: request.command)
+    guard
+      let fd = try IPCSocketIO.connectIfListening(
+        path: socketURL.path,
+        timeoutSeconds: timeout
+      )
+    else { return nil }
+    defer { close(fd) }
+    return try exchange(request, fd: fd, timeoutSeconds: timeout).response
   }
 
   public func openConsole(
     identifier: String
   ) throws -> (fd: Int32, vm: VMInfo, initialOutput: Data) {
-    let fd = try IPCSocketIO.connect(
-      path: socketURL.path,
-      timeoutSeconds: ioTimeoutSeconds
-    )
+    guard
+      let fd = try IPCSocketIO.connectIfListening(
+        path: socketURL.path,
+        timeoutSeconds: ioTimeoutSeconds
+      )
+    else {
+      throw VetroError.operation(
+        "Vetro.app is not running. Start '\(identifier)' in Vetro.app first."
+      )
+    }
     do {
       let (resp, rem) = try exchange(
         IPCRequest(command: .attachConsole, identifier: identifier),
-        fd: fd
+        fd: fd,
+        timeoutSeconds: ioTimeoutSeconds
       )
       guard resp.ok, let vm = resp.vm else {
         throw VetroError.operation(resp.error ?? "failed to attach to console")
       }
-      IPCSocketIO.setTimeouts(fd: fd, seconds: 0)
+      IPCSocketIO.setTimeouts(fd: fd, receiveSeconds: 0, sendSeconds: 0)
       return (fd, vm, rem)
     } catch {
       close(fd)
@@ -198,9 +229,15 @@ public struct IPCClient: Sendable {
     }
   }
 
+  private func timeoutSeconds(for command: IPCCommand) -> Int {
+    command.isLifecycleMutation
+      ? max(ioTimeoutSeconds, mutationTimeoutSeconds) : ioTimeoutSeconds
+  }
+
   private func exchange(
     _ request: IPCRequest,
-    fd: Int32
+    fd: Int32,
+    timeoutSeconds: Int
   ) throws -> (response: IPCResponse, remainder: Data) {
     try IPCSocketIO.writeLine(
       fd: fd,
@@ -209,7 +246,7 @@ public struct IPCClient: Sendable {
     let (line, rem) = try IPCSocketIO.readLineWithRemainder(
       fd: fd,
       maxBytes: maxPayloadBytes,
-      timeoutSeconds: ioTimeoutSeconds
+      timeoutSeconds: timeoutSeconds
     )
     guard !line.isEmpty else {
       throw VetroError.ipcError("server closed connection without response")
@@ -232,10 +269,13 @@ public final class IPCServer: @unchecked Sendable {
   private let maxConcurrentClients: Int
   private let peerValidator: @Sendable (Int32) -> Bool
 
-  private let stateLock = NSLock()
-  private var listenFD: Int32 = -1
-  private var isRunning = false
-  private var activeClients = 0
+  private struct ServerState: ~Copyable {
+    var listenFD: Int32 = -1
+    var isRunning = false
+    var activeClients = 0
+  }
+
+  private let state = Mutex(ServerState())
   private let acceptQueue = DispatchQueue(
     label: "com.vetro.ipc.accept",
     qos: .utility
@@ -282,7 +322,7 @@ public final class IPCServer: @unchecked Sendable {
   deinit { stop() }
 
   public func start() throws {
-    if stateLock.withLock({ isRunning }) { return }
+    if state.withLock({ $0.isRunning }) { return }
     try manager.store.ensureDirectories()
     let path = socketURL.path
     try verifyParentDirectory(socketURL.deletingLastPathComponent().path)
@@ -326,19 +366,19 @@ public final class IPCServer: @unchecked Sendable {
     try IPCSocketIO.check(listen(fd, 16) == 0, "listen on socket")
 
     started = true
-    stateLock.withLock {
-      listenFD = fd
-      isRunning = true
+    state.withLock { s in
+      s.listenFD = fd
+      s.isRunning = true
     }
     acceptQueue.async { [weak self] in self?.acceptLoop(serverFD: fd) }
   }
 
   public func stop() {
-    let (fd, wasRunning): (Int32, Bool) = stateLock.withLock {
-      let state = (listenFD, isRunning)
-      listenFD = -1
-      isRunning = false
-      return state
+    let (fd, wasRunning): (Int32, Bool) = state.withLock { s in
+      let prev = (s.listenFD, s.isRunning)
+      s.listenFD = -1
+      s.isRunning = false
+      return prev
     }
     if fd >= 0 {
       shutdown(fd, SHUT_RDWR)
@@ -366,17 +406,25 @@ public final class IPCServer: @unchecked Sendable {
   }
 
   private func acceptLoop(serverFD: Int32) {
-    while stateLock.withLock({ isRunning && listenFD == serverFD }) {
+    while state.withLock({ $0.isRunning && $0.listenFD == serverFD }) {
       let clientFD = accept(serverFD, nil, nil)
       if clientFD < 0 {
-        if errno == EINTR { continue }
+        switch errno {
+        case EINTR, ECONNABORTED, ECONNRESET, EAGAIN, EWOULDBLOCK:
+          continue
+        case EMFILE, ENFILE:
+          usleep(50_000)
+          continue
+        default:
+          break
+        }
         break
       }
       _ = fcntl(clientFD, F_SETFD, FD_CLOEXEC)
 
-      let admitted = stateLock.withLock { () -> Bool in
-        guard activeClients < maxConcurrentClients else { return false }
-        activeClients += 1
+      let admitted = state.withLock { s -> Bool in
+        guard s.activeClients < maxConcurrentClients else { return false }
+        s.activeClients += 1
         return true
       }
       guard admitted else {
@@ -389,17 +437,21 @@ public final class IPCServer: @unchecked Sendable {
           close(clientFD)
           return
         }
-        defer { self.stateLock.withLock { self.activeClients -= 1 } }
         self.serveClient(fd: clientFD)
       }
     }
   }
 
+  private func finishClient(fd: Int32) {
+    close(fd)
+    state.withLock { $0.activeClients -= 1 }
+  }
+
   private func serveClient(fd: Int32) {
-    defer { close(fd) }
     IPCSocketIO.configureSocket(fd: fd, timeoutSeconds: ioTimeoutSeconds)
     guard peerValidator(fd) else {
       sendResponse(.failure("unauthorized peer UID"), to: fd)
+      finishClient(fd: fd)
       return
     }
 
@@ -410,18 +462,36 @@ public final class IPCServer: @unchecked Sendable {
         maxBytes: maxPayloadBytes,
         timeoutSeconds: ioTimeoutSeconds
       ).line
-      guard !rawLine.isEmpty else { return }
+      guard !rawLine.isEmpty else {
+        finishClient(fd: fd)
+        return
+      }
       request = try VMStore.makeDecoder().decode(IPCRequest.self, from: rawLine)
     } catch {
       sendResponse(.failure(error.localizedDescription), to: fd)
+      finishClient(fd: fd)
       return
     }
 
     if request.command == .attachConsole {
-      serveConsoleAttachment(identifier: request.identifier, fd: fd)
+      dispatchConsoleAttachment(identifier: request.identifier, fd: fd)
       return
     }
-    sendResponse(syncOnMainActor { await self.handle(request) }, to: fd)
+    Task { @MainActor [weak self] in
+      guard let self else {
+        close(fd)
+        return
+      }
+      let response = await self.handle(request)
+      self.clientQueue.async { [weak self] in
+        guard let self else {
+          close(fd)
+          return
+        }
+        self.sendResponse(response, to: fd)
+        self.finishClient(fd: fd)
+      }
+    }
   }
 
   @discardableResult
@@ -432,46 +502,48 @@ public final class IPCServer: @unchecked Sendable {
     return (try? IPCSocketIO.writeLine(fd: fd, data: encoded)) != nil
   }
 
-  private final class Box<T>: @unchecked Sendable { var value: T? }
-
-  private func syncOnMainActor<T: Sendable>(
-    _ work: @MainActor @Sendable @escaping () async -> T
-  ) -> T {
-    let sem = DispatchSemaphore(value: 0)
-    let box = Box<T>()
-    Task { @MainActor in
-      box.value = await work()
-      sem.signal()
-    }
-    sem.wait()
-    return box.value!
-  }
-
-  private func serveConsoleAttachment(identifier: String?, fd: Int32) {
-    let (response, console): (IPCResponse, SerialConsole?) = syncOnMainActor {
+  private func dispatchConsoleAttachment(identifier: String?, fd: Int32) {
+    Task { @MainActor [weak self] in
+      guard let self else {
+        close(fd)
+        return
+      }
+      let result: (IPCResponse, SerialConsole?)
       do {
         let rt = try self.resolve(identifier)
         guard rt.state == .running, let console = rt.serialConsole else {
           throw VetroError.operation("'\(rt.config.name)' is not running")
         }
         try console.reserveClient()
-        return (
+        result = (
           self.okVM("Connected to \(rt.config.emoji) \(rt.config.name)", rt),
           console
         )
       } catch {
-        return (.failure(error.localizedDescription), nil)
+        result = (.failure(error.localizedDescription), nil)
+      }
+
+      self.clientQueue.async { [weak self] in
+        guard let self else {
+          result.1?.releaseReservation()
+          close(fd)
+          return
+        }
+        defer { self.finishClient(fd: fd) }
+        let sent = self.sendResponse(result.0, to: fd)
+        guard result.0.ok, let console = result.1 else { return }
+        guard sent else {
+          console.releaseReservation()
+          return
+        }
+        IPCSocketIO.setTimeouts(
+          fd: fd,
+          receiveSeconds: 0,
+          sendSeconds: IPCConstants.consoleWriteTimeoutSeconds
+        )
+        console.bridgeReservedClient(fd: fd)
       }
     }
-
-    let sent = sendResponse(response, to: fd)
-    guard response.ok, let console else { return }
-    guard sent else {
-      console.releaseReservation()
-      return
-    }
-    IPCSocketIO.setTimeouts(fd: fd, seconds: 0)
-    console.bridgeReservedClient(fd: fd)
   }
 
   @MainActor
@@ -479,10 +551,17 @@ public final class IPCServer: @unchecked Sendable {
     do {
       switch request.command {
       case .list:
+        for rt in manager.vms
+        where rt.state == .running || rt.state == .paused {
+          await rt.refreshIPAddress()
+        }
         return IPCResponse(ok: true, vms: manager.vms.map { $0.makeInfo() })
       case .info:
-        return IPCResponse(
-          ok: true, vm: try resolve(request.identifier).makeInfo())
+        let rt = try resolve(request.identifier)
+        if rt.state == .running || rt.state == .paused {
+          await rt.refreshIPAddress()
+        }
+        return IPCResponse(ok: true, vm: rt.makeInfo())
       case .create:
         guard let params = request.create else {
           return .failure("missing create parameters")
@@ -540,9 +619,6 @@ public final class IPCServer: @unchecked Sendable {
 // MARK: - POSIX Unix Socket Helpers
 
 enum IPCSocketIO {
-  static func makeEncoder() -> JSONEncoder { VMStore.makeEncoder() }
-  static func makeDecoder() -> JSONDecoder { VMStore.makeDecoder() }
-
   static func check(_ ok: Bool, _ label: String, code: Int32 = errno) throws {
     guard ok else {
       throw VetroError.ipcError("\(label): \(POSIXIO.errorString(code))")
@@ -586,10 +662,19 @@ enum IPCSocketIO {
   }
 
   static func setTimeouts(fd: Int32, seconds: Int) {
-    var tv = timeval(tv_sec: seconds, tv_usec: 0)
+    setTimeouts(fd: fd, receiveSeconds: seconds, sendSeconds: seconds)
+  }
+
+  static func setTimeouts(
+    fd: Int32,
+    receiveSeconds: Int,
+    sendSeconds: Int
+  ) {
+    var rtv = timeval(tv_sec: receiveSeconds, tv_usec: 0)
+    var stv = timeval(tv_sec: sendSeconds, tv_usec: 0)
     let size = socklen_t(MemoryLayout<timeval>.size)
-    _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, size)
-    _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, size)
+    _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rtv, size)
+    _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &stv, size)
   }
 
   static func verifySameUserPeer(fd: Int32) -> Bool {
@@ -598,7 +683,10 @@ enum IPCSocketIO {
     return getpeereid(fd, &euid, &egid) == 0 && euid == geteuid()
   }
 
-  static func connect(path: String, timeoutSeconds: Int) throws -> Int32 {
+  static func connectIfListening(
+    path: String,
+    timeoutSeconds: Int
+  ) throws -> Int32? {
     let fd = socket(AF_UNIX, SOCK_STREAM, 0)
     try check(fd >= 0, "create socket")
     configureSocket(fd: fd, timeoutSeconds: timeoutSeconds)
@@ -607,6 +695,9 @@ enum IPCSocketIO {
     guard res == 0 else {
       let err = errno
       close(fd)
+      if err == ENOENT || err == ECONNREFUSED || err == ENOTSOCK {
+        return nil
+      }
       throw VetroError.ipcError(
         "could not connect to Vetro at \(path): \(POSIXIO.errorString(err))"
       )
@@ -618,8 +709,24 @@ enum IPCSocketIO {
     return fd
   }
 
+  static func connect(path: String, timeoutSeconds: Int) throws -> Int32 {
+    guard
+      let fd = try connectIfListening(
+        path: path,
+        timeoutSeconds: timeoutSeconds
+      )
+    else {
+      throw VetroError.ipcError(
+        "could not connect to Vetro at \(path): server is not listening"
+      )
+    }
+    return fd
+  }
+
   static func isListening(socketPath: String) -> Bool {
-    guard let fd = try? connect(path: socketPath, timeoutSeconds: 1) else {
+    guard
+      let fd = try? connectIfListening(path: socketPath, timeoutSeconds: 1)
+    else {
       return false
     }
     close(fd)
@@ -633,9 +740,9 @@ enum IPCSocketIO {
   ) throws -> (line: Data, remainder: Data) {
     var accumulated = Data()
     var chunk = [UInt8](repeating: 0, count: 4_096)
-    let deadline =
+    let deadline: ContinuousClock.Instant? =
       timeoutSeconds > 0
-      ? Date().addingTimeInterval(TimeInterval(timeoutSeconds)) : nil
+      ? ContinuousClock.now + .seconds(timeoutSeconds) : nil
 
     func appendCapped(_ slice: ArraySlice<UInt8>) throws {
       guard accumulated.count + slice.count <= maxBytes else {
@@ -648,11 +755,20 @@ enum IPCSocketIO {
 
     while true {
       if let deadline {
-        let rem = deadline.timeIntervalSinceNow
-        guard rem > 0 else {
+        let rem = deadline - .now
+        guard rem > .zero else {
           throw VetroError.ipcError("timed out waiting for IPC message")
         }
-        let ms = Int32(min(Int(Int32.max), max(1, Int(ceil(rem * 1_000)))))
+        let ms = Int32(
+          min(
+            Int64(Int32.max),
+            max(
+              1,
+              rem.components.seconds * 1_000
+                + rem.components.attoseconds / 1_000_000_000_000_000
+            )
+          )
+        )
         var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
         let ready = Darwin.poll(&pfd, 1, ms)
         if ready < 0 {

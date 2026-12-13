@@ -116,11 +116,11 @@ public enum CLIParser: Sendable {
       }
       command = .list
     case "info":
-      command = .info(identifier: try requireIdentifier(rest, "info"))
+      command = .info(identifier: try parseIdentifier(rest, command: "info"))
     case "create":
       command = .create(try parseCreate(rest))
     case "start":
-      command = .start(identifier: try requireIdentifier(rest, "start"))
+      command = .start(identifier: try parseIdentifier(rest, command: "start"))
     case "run":
       let (id, headless) = try parseIdentifierWithFlag(
         rest,
@@ -130,11 +130,12 @@ public enum CLIParser: Sendable {
       )
       command = .run(identifier: id, headless: headless)
     case "shell":
-      command = .shell(identifier: try requireIdentifier(rest, "shell"))
+      command = .shell(identifier: try parseIdentifier(rest, command: "shell"))
     case "pause":
-      command = .pause(identifier: try requireIdentifier(rest, "pause"))
+      command = .pause(identifier: try parseIdentifier(rest, command: "pause"))
     case "resume":
-      command = .resume(identifier: try requireIdentifier(rest, "resume"))
+      command = .resume(
+        identifier: try parseIdentifier(rest, command: "resume"))
     case "stop":
       let (id, force) = try parseIdentifierWithFlag(
         rest,
@@ -159,14 +160,16 @@ public enum CLIParser: Sendable {
     return CLIInvocation(command: command, json: json)
   }
 
-  private static func requireIdentifier(
+  private static func parseIdentifier(
     _ args: [String],
-    _ command: String
+    command: String
   ) throws -> String {
-    guard args.count == 1, !args[0].hasPrefix("-") else {
-      throw CLIUsageError("usage: vetro \(command) <name|id>")
-    }
-    return args[0]
+    try parseIdentifierWithFlag(
+      args,
+      command: command,
+      flags: [],
+      usage: "usage: vetro \(command) <name|id>"
+    ).0
   }
 
   private static func parseIdentifierWithFlag(

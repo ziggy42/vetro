@@ -56,10 +56,15 @@ struct VetroCLI {
       )
 
     case .list:
-      let vms: [VMInfo] =
-        client.isServerRunning()
-        ? (try sendChecked(IPCRequest(command: .list), via: client).vms ?? [])
-        : try store.loadAll().map { VMInfo(config: $0, state: .stopped) }
+      let vms: [VMInfo]
+      if let resp = try sendIfRunningChecked(
+        IPCRequest(command: .list),
+        via: client
+      ) {
+        vms = resp.vms ?? []
+      } else {
+        vms = try store.loadAll().map { VMInfo(config: $0, state: .stopped) }
+      }
       if json {
         emitJSON(IPCResponse(ok: true, vms: vms))
       } else {
@@ -67,16 +72,21 @@ struct VetroCLI {
       }
 
     case .info(let id):
-      let vm: VMInfo =
-        client.isServerRunning()
-        ? try sendVM(IPCRequest(command: .info, identifier: id), via: client)
-        : VMInfo(
+      let vm: VMInfo
+      if let resp = try sendIfRunningChecked(
+        IPCRequest(command: .info, identifier: id),
+        via: client
+      ) {
+        vm = try unwrapVM(resp)
+      } else {
+        vm = VMInfo(
           config: try VMStore.resolveConfig(
             identifier: id,
             in: try store.loadAll()
           ),
           state: .stopped
         )
+      }
       if json { emitJSON(IPCResponse(ok: true, vm: vm)) } else { printInfo(vm) }
 
     case .create(var params):
@@ -84,13 +94,18 @@ struct VetroCLI {
         URL(
           fileURLWithPath: (params.isoPath as NSString).expandingTildeInPath
         ).standardizedFileURL.path
-      let vm: VMInfo =
-        client.isServerRunning()
-        ? try sendVM(IPCRequest(command: .create, create: params), via: client)
-        : VMInfo(
+      let vm: VMInfo
+      if let resp = try sendIfRunningChecked(
+        IPCRequest(command: .create, create: params),
+        via: client
+      ) {
+        vm = try unwrapVM(resp)
+      } else {
+        vm = VMInfo(
           config: try store.create(try params.makeConfig()),
           state: .stopped
         )
+      }
       emit(
         IPCResponse(ok: true, message: "Created \(vm.name)", vm: vm),
         text: "Created \(vm.emoji) \(vm.name) (\(vm.id.uuidString))",
@@ -122,11 +137,10 @@ struct VetroCLI {
 
     case .delete(let id, let confirmed):
       if !confirmed, !(try confirmDelete(id, json: json)) { return }
-      if client.isServerRunning() {
-        let resp = try sendChecked(
-          IPCRequest(command: .delete, identifier: id),
-          via: client
-        )
+      if let resp = try sendIfRunningChecked(
+        IPCRequest(command: .delete, identifier: id),
+        via: client
+      ) {
         emit(resp, text: resp.message ?? "Deleted \(id)", json: json)
       } else {
         let cfg = try VMStore.resolveConfig(
@@ -160,13 +174,17 @@ struct VetroCLI {
 
   // MARK: - Interactive Serial Shell
 
-  private nonisolated(unsafe) static var savedTermios: termios?
+  private nonisolated(unsafe) static var savedTermios = termios()
+  private nonisolated(unsafe) static var hasSavedTermios = false
+  private static let signalQueue = DispatchQueue(
+    label: "io.github.ziggy42.vetro.cli.signals"
+  )
 
   private static func restoreTerminal() {
-    if var original = savedTermios {
-      _ = tcsetattr(STDIN_FILENO, TCSANOW, &original)
-      savedTermios = nil
-    }
+    guard hasSavedTermios else { return }
+    hasSavedTermios = false
+    var original = savedTermios
+    _ = tcsetattr(STDIN_FILENO, TCSANOW, &original)
   }
 
   private static func enterRawTerminal() {
@@ -174,10 +192,29 @@ struct VetroCLI {
     var original = termios()
     guard tcgetattr(STDIN_FILENO, &original) == 0 else { return }
     savedTermios = original
+    hasSavedTermios = true
     atexit { VetroCLI.restoreTerminal() }
     var raw = original
     cfmakeraw(&raw)
     _ = tcsetattr(STDIN_FILENO, TCSANOW, &raw)
+  }
+
+  private static func installTermRestoreSignals(
+    _ signals: [Int32]
+  ) -> [DispatchSourceSignal] {
+    signals.map { sig in
+      signal(sig, SIG_IGN)
+      let src = DispatchSource.makeSignalSource(
+        signal: sig,
+        queue: signalQueue
+      )
+      src.setEventHandler {
+        VetroCLI.restoreTerminal()
+        Darwin._exit(128 + sig)
+      }
+      src.resume()
+      return src
+    }
   }
 
   /// Bridges stdin/stdout to a serial console FD with `TerminalOutputSanitizer`
@@ -194,19 +231,27 @@ struct VetroCLI {
 
     var buf = [UInt8](repeating: 0, count: 4_096)
     let mask = Int16(POLLIN | POLLHUP | POLLERR)
+    var stdinClosed = false
 
     while true {
-      var pfds = [
-        pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0),
-        pollfd(fd: sockFD, events: Int16(POLLIN), revents: 0),
+      var pfds: [pollfd] = [
+        pollfd(fd: sockFD, events: Int16(POLLIN), revents: 0)
       ]
-      let ready = Darwin.poll(&pfds, nfds_t(pfds.count), -1)
+      if !stdinClosed {
+        pfds.append(
+          pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+        )
+      }
+      // After piped stdin hits EOF, drain guest output until 300ms idle.
+      let timeout: Int32 = stdinClosed ? 300 : -1
+      let ready = Darwin.poll(&pfds, nfds_t(pfds.count), timeout)
       if ready < 0 {
         if errno == EINTR { continue }
         return false
       }
+      if ready == 0 { return false }
 
-      if (pfds[1].revents & mask) != 0 {
+      if (pfds[0].revents & mask) != 0 {
         let n = POSIXIO.read(fd: sockFD, into: &buf)
         if n <= 0 { return false }
         let safe = sanitizer.sanitize(Array(buf[0..<n]))
@@ -215,9 +260,17 @@ struct VetroCLI {
         }
       }
 
-      if (pfds[0].revents & mask) != 0 {
+      if !stdinClosed, (pfds[1].revents & mask) != 0 {
         let n = POSIXIO.read(fd: STDIN_FILENO, into: &buf)
-        if n <= 0 { return false }
+        if n < 0 {
+          if errno == EINTR { continue }
+          stdinClosed = true
+          continue
+        }
+        if n == 0 {
+          stdinClosed = true
+          continue
+        }
         if let idx = buf[0..<n].firstIndex(of: 0x1D) {  // Ctrl-]
           if idx > 0 { _ = POSIXIO.writeAll(fd: sockFD, buf[0..<idx]) }
           return true
@@ -228,11 +281,6 @@ struct VetroCLI {
   }
 
   private static func runShell(identifier: String, client: IPCClient) throws {
-    guard client.isServerRunning() else {
-      throw VetroError.operation(
-        "Vetro.app is not running. Start '\(identifier)' in Vetro.app first."
-      )
-    }
     let (sockFD, vm, initialOutput) = try client.openConsole(
       identifier: identifier
     )
@@ -243,14 +291,8 @@ struct VetroCLI {
 
     enterRawTerminal()
     defer { restoreTerminal() }
-    signal(SIGTERM) { _ in
-      VetroCLI.restoreTerminal()
-      Darwin._exit(143)
-    }
-    signal(SIGHUP) { _ in
-      VetroCLI.restoreTerminal()
-      Darwin._exit(129)
-    }
+    let sigSources = installTermRestoreSignals([SIGINT, SIGTERM, SIGHUP])
+    defer { for src in sigSources { src.cancel() } }
 
     let detached = bridgeSanitizedStream(
       fd: sockFD,
@@ -273,10 +315,9 @@ struct VetroCLI {
     client: IPCClient,
     json: Bool
   ) async throws {
-    if client.isServerRunning(),
-      let resp = try? client.send(
-        IPCRequest(command: .info, identifier: identifier)
-      ),
+    if let resp = try? client.sendIfRunning(
+      IPCRequest(command: .info, identifier: identifier)
+    ),
       resp.ok, let vm = resp.vm,
       vm.state != VMState.stopped.rawValue, vm.state != VMState.error.rawValue
     {
@@ -352,6 +393,17 @@ struct VetroCLI {
       }
       let serverFD = pair[0]
       let clientFD = pair[1]
+      var sendTV = timeval(
+        tv_sec: IPCConstants.consoleWriteTimeoutSeconds,
+        tv_usec: 0
+      )
+      _ = setsockopt(
+        serverFD,
+        SOL_SOCKET,
+        SO_SNDTIMEO,
+        &sendTV,
+        socklen_t(MemoryLayout<timeval>.size)
+      )
       activeConsoleFD = clientFD
       defer {
         activeConsoleFD = -1
@@ -366,10 +418,8 @@ struct VetroCLI {
 
       enterRawTerminal()
       defer { restoreTerminal() }
-      signal(SIGHUP) { _ in
-        VetroCLI.restoreTerminal()
-        Darwin._exit(129)
-      }
+      let hupSources = installTermRestoreSignals([SIGHUP])
+      defer { for src in hupSources { src.cancel() } }
 
       DispatchQueue.global().async {
         console.bridgeReservedClient(fd: serverFD)
@@ -396,9 +446,7 @@ struct VetroCLI {
       fflush(stdout)
     }
 
-    while runtime.state.isActive {
-      try? await Task.sleep(for: .milliseconds(100))
-    }
+    await runtime.waitUntilInactive()
     if runtime.state == .error {
       throw VetroError.operation(
         runtime.lastError ?? "virtual machine stopped with an error"
@@ -425,11 +473,12 @@ struct VetroCLI {
     via client: IPCClient,
     json: Bool
   ) throws {
-    guard client.isServerRunning() else { throw VetroError.operation(hint) }
-    let resp = try sendChecked(
-      IPCRequest(command: cmd, identifier: id),
-      via: client
-    )
+    guard
+      let resp = try sendIfRunningChecked(
+        IPCRequest(command: cmd, identifier: id),
+        via: client
+      )
+    else { throw VetroError.operation(hint) }
     emit(resp, text: resp.message ?? "\(verb) \(id)", json: json)
   }
 
@@ -449,21 +498,18 @@ struct VetroCLI {
     return false
   }
 
-  private static func sendVM(
-    _ request: IPCRequest,
-    via client: IPCClient
-  ) throws -> VMInfo {
-    guard let vm = try sendChecked(request, via: client).vm else {
+  private static func unwrapVM(_ response: IPCResponse) throws -> VMInfo {
+    guard let vm = response.vm else {
       throw VetroError.ipcError("server returned empty machine info")
     }
     return vm
   }
 
-  private static func sendChecked(
+  private static func sendIfRunningChecked(
     _ request: IPCRequest,
     via client: IPCClient
-  ) throws -> IPCResponse {
-    let response = try client.send(request)
+  ) throws -> IPCResponse? {
+    guard let response = try client.sendIfRunning(request) else { return nil }
     guard response.ok else {
       throw VetroError.operation(response.error ?? "request failed")
     }

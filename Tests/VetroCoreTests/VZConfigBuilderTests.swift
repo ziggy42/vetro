@@ -284,9 +284,9 @@ struct VZConfigBuilderTests {
     #expect(manager.sleepPausedVMIDs.isEmpty)
 
     // Stopped VMs are never added to sleepPausedVMIDs.
-    await manager.performHostWillSleep()
+    await manager.handleHostWillSleep().value
     #expect(manager.sleepPausedVMIDs.isEmpty)
-    await manager.performHostDidWake()
+    await manager.handleHostDidWake().value
     #expect(manager.sleepPausedVMIDs.isEmpty)
     #expect(runtime.state == .stopped)
   }

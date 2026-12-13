@@ -1,6 +1,43 @@
 import Darwin
 import Foundation
+import OSLog
 import Virtualization
+
+/// Exclusive advisory file lock (`flock`) protecting a VM across processes.
+internal final class VMLock: @unchecked Sendable {
+  private var fd: Int32
+
+  init(path: String) throws {
+    let opened = open(
+      path,
+      O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC,
+      S_IRUSR | S_IWUSR
+    )
+    try POSIXIO.check(opened >= 0, "open VM lock")
+    var ok = false
+    defer { if !ok { Darwin.close(opened) } }
+    try POSIXIO.check(fchmod(opened, S_IRUSR | S_IWUSR) == 0, "chmod lock 0600")
+    if flock(opened, LOCK_EX | LOCK_NB) != 0 {
+      if errno == EWOULDBLOCK || errno == EAGAIN {
+        throw VetroError.operation(
+          "virtual machine is currently in use by another process"
+        )
+      }
+      try POSIXIO.check(false, "lock VM")
+    }
+    ok = true
+    self.fd = opened
+  }
+
+  func release() {
+    guard fd >= 0 else { return }
+    _ = flock(fd, LOCK_UN)
+    Darwin.close(fd)
+    fd = -1
+  }
+
+  deinit { release() }
+}
 
 /// On-disk storage for Vetro VMs, configs, and sparse disks.
 public final class VMStore: Sendable {
@@ -8,6 +45,10 @@ public final class VMStore: Sendable {
   public let vmsDirectory: URL
 
   private static let maxConfigBytes = 1_048_576
+  private static let logger = Logger(
+    subsystem: "io.github.ziggy42.vetro",
+    category: "store"
+  )
 
   public static func makeEncoder(pretty: Bool = false) -> JSONEncoder {
     let encoder = JSONEncoder()
@@ -110,6 +151,15 @@ public final class VMStore: Sendable {
   public func configURL(for id: UUID) -> URL { vmFile(id, "config.json") }
   public func diskURL(for id: UUID) -> URL { vmFile(id, "disk.img") }
   public func nvramURL(for id: UUID) -> URL { vmFile(id, "nvram.bin") }
+  public func lockURL(for id: UUID) -> URL { vmFile(id, ".lock") }
+
+  public func vmDirectoryExists(for id: UUID) -> Bool {
+    FileManager.default.fileExists(atPath: vmDirectory(for: id).path)
+  }
+
+  internal func acquireLock(for id: UUID) throws -> VMLock {
+    try VMLock(path: lockURL(for: id).path)
+  }
 
   /// Auto-ejects a saved ISO if its file no longer exists on disk.
   @discardableResult
@@ -118,12 +168,14 @@ public final class VMStore: Sendable {
       !FileManager.default.fileExists(atPath: isoPath)
     else { return false }
     let name = URL(fileURLWithPath: isoPath).lastPathComponent
-    fputs(
-      "[Vetro] Auto-ejected missing ISO '\(name)' for '\(config.name)'\n",
-      stderr
+    let vmName = config.name
+    Self.logger.notice(
+      "Auto-ejected missing ISO '\(name, privacy: .public)' for '\(vmName, privacy: .public)'"
     )
     config.isoPath = nil
-    try? save(config)
+    if vmDirectoryExists(for: config.id) {
+      try? save(config)
+    }
     return true
   }
 
@@ -156,7 +208,7 @@ public final class VMStore: Sendable {
         at: diskURL(for: config.id),
         sizeGiB: config.diskSizeGiB
       )
-      try save(config)
+      try save(config, alreadyValidated: true)
     } catch {
       try? fm.removeItem(at: dir)
       throw error
@@ -166,7 +218,13 @@ public final class VMStore: Sendable {
 
   /// Atomically writes a VM configuration with 0600 permissions.
   public func save(_ config: VMConfig) throws {
-    try SecurityValidator.validateConfig(config)
+    try save(config, alreadyValidated: false)
+  }
+
+  private func save(_ config: VMConfig, alreadyValidated: Bool) throws {
+    if !alreadyValidated {
+      try SecurityValidator.validateConfig(config)
+    }
     try ensurePrivateDirectory(at: vmDirectory(for: config.id))
     let data = try wrap("encode config") {
       try Self.makeEncoder(pretty: true).encode(config)
@@ -213,6 +271,8 @@ public final class VMStore: Sendable {
     guard FileManager.default.fileExists(atPath: dir.path) else {
       throw VetroError.operation("Virtual machine not found: \(id)")
     }
+    let lock = try acquireLock(for: id)
+    defer { lock.release() }
     try wrap("delete VM \(id)") { try FileManager.default.removeItem(at: dir) }
   }
 
@@ -326,7 +386,7 @@ public final class VMStore: Sendable {
 
 /// Sparse raw disk image creation and inspection.
 public enum DiskImage: Sendable {
-  public static let bytesPerGiB: Int64 = 1_073_741_824
+  public static let bytesPerGiB: Int64 = Int64(VetroCore.bytesPerGiB)
 
   public static func createSparse(at url: URL, sizeGiB: Int) throws {
     let byteSize = try validatedBytes(sizeGiB)
@@ -349,6 +409,16 @@ public enum DiskImage: Sendable {
 
   public static func resize(at url: URL, newSizeGiB: Int) throws {
     let targetBytes = try validatedBytes(newSizeGiB)
+    let vmLock: VMLock? =
+      url.lastPathComponent == "disk.img"
+      ? try VMLock(
+        path: url.deletingLastPathComponent().appending(
+          path: ".lock",
+          directoryHint: .notDirectory
+        ).path
+      ) : nil
+    defer { vmLock?.release() }
+
     let fd = open(url.path, O_RDWR | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
     try POSIXIO.check(fd >= 0, "open disk image")
     defer { close(fd) }

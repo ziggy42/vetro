@@ -47,26 +47,11 @@ enum VetroTheme {
     )
   }
 
-  static func fileSizeBytes(at path: String) -> Int64? {
-    let values = try? URL(fileURLWithPath: path)
-      .resourceValues(forKeys: [.fileSizeKey])
-    return values?.fileSize.map(Int64.init)
-  }
-
-  /// Displays a standard macOS NSOpenPanel to select a file or folder.
+  /// Copies plain text to the system pasteboard.
   @MainActor
-  static func pickPath(
-    title: String,
-    prompt: String,
-    directories: Bool
-  ) -> URL? {
-    let panel = NSOpenPanel()
-    panel.title = title
-    panel.prompt = prompt
-    panel.canChooseFiles = !directories
-    panel.canChooseDirectories = directories
-    panel.canCreateDirectories = directories
-    return panel.runModal() == .OK ? panel.url : nil
+  static func copyToPasteboard(_ value: String) {
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(value, forType: .string)
   }
 
   @MainActor
@@ -78,6 +63,39 @@ enum VetroTheme {
       } ?? ""
     return "This permanently deletes the machine configuration and disk"
       + "\(detail). This cannot be undone."
+  }
+}
+
+extension VMSecurityConfig {
+  /// Human-readable host-sharing flags shown on Manager rows and summaries.
+  var hostSharingLabels: [String] {
+    var parts: [String] = []
+    if clipboardSharing {
+      parts.append("Clipboard on")
+    }
+    if hasSharedFolders {
+      let count = sharedFolders.count
+      parts.append(count == 1 ? "Shared folder" : "\(count) shared folders")
+    }
+    if microphoneEnabled {
+      parts.append("Mic on")
+    }
+    return parts
+  }
+
+  /// Concise summary displayed in collapsed Security disclosure headers.
+  var summaryText: String {
+    if self == .default {
+      return "Isolated by default"
+    }
+    var parts = hostSharingLabels
+    if networkMode.isIsolated {
+      parts.append("Isolated")
+    }
+    if !audioOutputEnabled {
+      parts.append("Audio off")
+    }
+    return parts.isEmpty ? "Customized" : parts.joined(separator: " · ")
   }
 }
 

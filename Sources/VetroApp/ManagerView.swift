@@ -1,5 +1,4 @@
 import SwiftUI
-import UniformTypeIdentifiers
 import VetroCore
 
 /// Accent-blue capsule toolbar button that preserves color inside NSToolbar.
@@ -136,35 +135,38 @@ struct ManagerView: View {
   let onCreateNew: () -> Void
   let onDropISO: @MainActor (URL) -> Void
 
+  @State private var canvasSize: CGSize = .zero
   @State private var isDropTargeted = false
   @FocusState private var isKeyboardFocused: Bool
 
   var body: some View {
-    GeometryReader { proxy in
-      ZStack {
-        VetroTheme.canvasBackground.ignoresSafeArea()
-        if manager.vms.isEmpty {
-          EmptyManagerStageView(size: proxy.size, onCreateNew: onCreateNew)
-        } else {
-          machineListView
-        }
-        if isDropTargeted {
-          dropOverlay
-            .transition(.opacity)
-        }
+    ZStack {
+      VetroTheme.canvasBackground.ignoresSafeArea()
+      if manager.vms.isEmpty {
+        EmptyManagerStageView(size: canvasSize, onCreateNew: onCreateNew)
+      } else {
+        machineListView
       }
-      .frame(width: proxy.size.width, height: proxy.size.height)
-      .animation(.easeOut(duration: 0.14), value: isDropTargeted)
+      if isDropTargeted {
+        dropOverlay
+          .transition(.opacity)
+      }
     }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .onGeometryChange(for: CGSize.self) {
+      $0.size
+    } action: {
+      canvasSize = $0
+    }
+    .animation(.easeOut(duration: 0.14), value: isDropTargeted)
     .focusable()
     .focusEffectDisabled()
     .focused($isKeyboardFocused)
-    .onAppear { isKeyboardFocused = true }
-    .onChange(of: manager.vms.isEmpty) { _, isEmpty in
-      if !isEmpty { isKeyboardFocused = true }
-    }
-    .onChange(of: isModalPresented) { _, presented in
+    .onChange(of: isModalPresented, initial: true) { _, presented in
       if !presented { isKeyboardFocused = true }
+    }
+    .onChange(of: manager.vms.isEmpty) { _, isEmpty in
+      if !isEmpty && !isModalPresented { isKeyboardFocused = true }
     }
     .onKeyPress(.downArrow) { moveSelection(delta: 1) }
     .onKeyPress(.upArrow) { moveSelection(delta: -1) }
@@ -173,10 +175,24 @@ struct ManagerView: View {
     .onKeyPress(keys: [.delete]) { press in
       deleteSelectedMachine(press)
     }
-    .onDrop(of: [.fileURL], isTargeted: $isDropTargeted, perform: handleDrop)
+    .dropDestination(for: URL.self) { urls, _ in
+      guard !isModalPresented,
+        let url = urls.first(where: {
+          let ext = $0.pathExtension.lowercased()
+          return ext == "iso" || ext == "img"
+        })
+      else {
+        return false
+      }
+      onDropISO(url)
+      return true
+    } isTargeted: { targeted in
+      isDropTargeted = !isModalPresented && targeted
+    }
     .navigationTitle("Vetro")
-    .toolbarBackground(VetroTheme.canvasBackground, for: .windowToolbar)
-    .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
+    .toolbar(removing: .title)
+    .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+    .containerBackground(VetroTheme.canvasBackground, for: .window)
     .toolbar {
       ToolbarItem(placement: .automatic) { Spacer() }
         .sharedBackgroundVisibility(.hidden)
@@ -253,6 +269,7 @@ struct ManagerView: View {
   }
 
   private func moveSelection(delta: Int) -> KeyPress.Result {
+    guard !isModalPresented else { return .ignored }
     let vms = manager.vms
     guard !vms.isEmpty else { return .ignored }
     if let currentID = selectedVMID,
@@ -267,6 +284,7 @@ struct ManagerView: View {
   }
 
   private func openSelectedMachine() -> KeyPress.Result {
+    guard !isModalPresented else { return .ignored }
     let target: VMRuntime?
     if let id = selectedVMID, let match = manager.vm(for: id) {
       target = match
@@ -281,13 +299,14 @@ struct ManagerView: View {
   }
 
   private func clearSelection() -> KeyPress.Result {
-    guard selectedVMID != nil else { return .ignored }
+    guard !isModalPresented, selectedVMID != nil else { return .ignored }
     selectedVMID = nil
     return .handled
   }
 
   private func deleteSelectedMachine(_ press: KeyPress) -> KeyPress.Result {
-    guard press.modifiers == .command,
+    guard !isModalPresented,
+      press.modifiers == .command,
       let id = selectedVMID,
       let target = manager.vm(for: id)
     else {
@@ -295,36 +314,5 @@ struct ManagerView: View {
     }
     onAction(target, .delete)
     return .handled
-  }
-
-  private func handleDrop(providers: [NSItemProvider]) -> Bool {
-    let typeID = UTType.fileURL.identifier
-    guard
-      let provider = providers.first(where: {
-        $0.hasItemConformingToTypeIdentifier(typeID)
-      })
-    else {
-      return false
-    }
-    let onDrop = onDropISO
-    provider.loadItem(forTypeIdentifier: typeID, options: nil) { item, _ in
-      let url: URL?
-      if let data = item as? Data {
-        url = URL(dataRepresentation: data, relativeTo: nil)
-      } else if let fileURL = item as? URL {
-        url = fileURL
-      } else if let nsURL = item as? NSURL {
-        url = nsURL as URL
-      } else {
-        url = nil
-      }
-      guard let url else { return }
-      let ext = url.pathExtension.lowercased()
-      guard ext == "iso" || ext == "img" else { return }
-      Task { @MainActor in
-        onDrop(url)
-      }
-    }
-    return true
   }
 }

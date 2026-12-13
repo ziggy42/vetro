@@ -116,6 +116,11 @@ struct VMRowView: View {
     .contentShape(pillShape)
     .onHover { isHovered = $0 }
     .onTapGesture { onAction(vm, .open) }
+    .task(id: vm.state) {
+      if vm.state.isActive {
+        await vm.refreshIPAddress()
+      }
+    }
     .contextMenu {
       VMQuickActionsMenuContent(vm: vm, onAction: onAction)
     }
@@ -218,15 +223,8 @@ struct VMRowView: View {
 
   /// Displays human status plus only opted-in host-sharing badges.
   private var statusLineText: String {
-    var parts = [vm.state.displayName]
-    let sec = vm.config.security
-    if sec.clipboardSharing { parts.append("Clipboard on") }
-    if sec.hasSharedFolders {
-      let count = sec.sharedFolders.count
-      parts.append(count == 1 ? "Shared folder" : "\(count) shared folders")
-    }
-    if sec.microphoneEnabled { parts.append("Mic on") }
-    return parts.joined(separator: " · ")
+    ([vm.state.displayName] + vm.config.security.hostSharingLabels)
+      .joined(separator: " · ")
   }
 
   private var primaryActionLabel: String {

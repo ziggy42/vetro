@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Virtualization
 
@@ -139,11 +140,19 @@ public enum VZConfigBuilder: Sendable {
       } else {
         variableStore = try VZEFIVariableStore(
           creatingVariableStoreAt: nvramURL)
-        try? FileManager.default.setAttributes(
-          [.posixPermissions: 0o600],
-          ofItemAtPath: nvramURL.path
-        )
       }
+      var info = stat()
+      try POSIXIO.check(
+        lstat(nvramURL.path, &info) == 0, "stat EFI variable store")
+      guard (info.st_mode & S_IFMT) == S_IFREG else {
+        throw VetroError.operation("refusing non-regular EFI variable store")
+      }
+      try POSIXIO.check(
+        chmod(nvramURL.path, S_IRUSR | S_IWUSR) == 0,
+        "chmod 0600 EFI variable store"
+      )
+    } catch let error as VetroError {
+      throw error
     } catch {
       throw VetroError.operation(
         "failed to create EFI variable store: \(error.localizedDescription)"

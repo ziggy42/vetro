@@ -1,6 +1,7 @@
 import Foundation
 import Testing
-import VetroCore
+
+@testable import VetroCore
 
 @Suite("Security Defaults & Validation")
 struct SecurityDefaultsAndValidationTests {
@@ -13,6 +14,55 @@ struct SecurityDefaultsAndValidationTests {
     #expect(security.sharedFolders.isEmpty)
     #expect(!security.hasSharedFolders)
     #expect(NetworkMode.none.isIsolated)
+  }
+
+  @Test func homeDotVetroISOsAllowedWhileVMsAndSharedFoldersBlocked() throws {
+    let fakeHome = "/Users/example"
+    let homeISO = "\(fakeHome)/.vetro/isos/ubuntu-arm64.iso"
+    let homeVMDisk = "\(fakeHome)/.vetro/vms/\(UUID().uuidString)/disk.img"
+    let homeSSHISO = "\(fakeHome)/.ssh/fake.iso"
+
+    // Installed users' ~/.vetro/isos/ must be allowed for ISOs.
+    try SecurityValidator.enforceISOPathDenylist(homeISO, home: fakeHome)
+    // Actual NSHomeDirectory()/.vetro/isos/ must also pass denylist.
+    let realHomeISO = (NSHomeDirectory() as NSString).appendingPathComponent(
+      ".vetro/isos/ubuntu-arm64.iso"
+    )
+    try SecurityValidator.enforceISOPathDenylist(realHomeISO)
+
+    // ~/.vetro/vms/ and ~/.ssh/ remain blocked for ISOs.
+    #expect(throws: VetroError.self) {
+      try SecurityValidator.enforceISOPathDenylist(homeVMDisk, home: fakeHome)
+    }
+    #expect(throws: VetroError.self) {
+      try SecurityValidator.enforceISOPathDenylist(homeSSHISO, home: fakeHome)
+    }
+
+    // ~/.vetro and ~/.vetro/isos remain blocked for VirtioFS shared folders.
+    #expect(throws: VetroError.self) {
+      try SecurityValidator.enforcePathDenylist(
+        "\(fakeHome)/.vetro", home: fakeHome)
+    }
+    #expect(throws: VetroError.self) {
+      try SecurityValidator.enforcePathDenylist(
+        "\(fakeHome)/.vetro/isos", home: fakeHome)
+    }
+  }
+
+  @Test func uniqueMountTagSanitizesAndDeduplicates() throws {
+    let url = URL(fileURLWithPath: "/tmp/My Project! (2026)", isDirectory: true)
+    let first = try SecurityValidator.uniqueMountTag(for: url, existing: [])
+    #expect(first == "My-Project---2026")
+    let second = try SecurityValidator.uniqueMountTag(
+      for: url,
+      existing: ["my-project---2026"]
+    )
+    #expect(second == "My-Project---2026-2")
+    let fallback = try SecurityValidator.uniqueMountTag(
+      for: URL(fileURLWithPath: "/tmp/___", isDirectory: true),
+      existing: []
+    )
+    #expect(fallback == "shared")
   }
 
   @Test func sharedFolderDefaultsToReadOnly() {
