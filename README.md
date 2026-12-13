@@ -171,26 +171,10 @@ Both `Vetro.app` and `vetro` resolve the runtime data directory in this order:
         └── nvram.bin    # per-VM EFI variable store, mode 0600
 ```
 
-## Guest Tips (ARM64 Linux)
+## Guest Guide
 
-- **Booting an ISO**: Drag any ARM64 Linux `.iso` or `.img` onto the Manager
-  window, pick it in **New Machine**, or pass `--iso` on the CLI. Vetro
-  inspects ISO 9660 headers upfront and warns if an x86_64 or 32-bit x86 image
-  is selected. After installation finishes, eject the ISO in Settings.
-- **Mounting opt-in shared folders** (when enabled in VM Settings):
-  ```bash
-  sudo mkdir -p /mnt/vetro
-  sudo mount -t virtiofs vetro /mnt/vetro
-  ```
-- **Native terminal shell (`vetro shell`)**: Connects over Virtio serial
-  (`hvc0`), even on offline/isolated VMs (press `Enter` then `~.` or `Ctrl-]`
-  to detach cleanly). On Ubuntu Desktop, enable the serial login prompt once
-  inside the guest:
-  ```bash
-  sudo systemctl enable --now serial-getty@hvc0
-  ```
-- **Opt-in clipboard sharing** (when enabled in VM Settings): Requires
-  `spice-vdagent` installed inside the guest.
+See the [Guest Guide](docs/README.md) for serial console tips, clipboard
+sharing, shared folders, and installer ISO handling.
 
 ## Scope & Honest Limitations
 

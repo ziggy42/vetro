@@ -65,14 +65,14 @@ sessions, consider setting up SSH in the guest and connecting to the IP shown by
   exported by Vetro:
 
 ```bash
-sudo mkdir -p /mnt/shared
-sudo mount -t virtiofs vetro /mnt/shared
+sudo mkdir -p /mnt/vetro
+sudo mount -t virtiofs vetro /mnt/vetro
 ```
 
 * To auto-mount on boot in Linux, add this line to `/etc/fstab`:
 
 ```text
-vetro /mnt/shared virtiofs defaults,nofail 0 0
+vetro /mnt/vetro virtiofs defaults,nofail 0 0
 ```
 
 ## Installer ISO
