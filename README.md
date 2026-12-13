@@ -79,8 +79,8 @@ brew uninstall --cask --zap vetro
 Download the latest release from
 [GitHub Releases](https://github.com/ziggy42/vetro/releases/latest):
 
-- `Vetro-0.0.2-arm64.dmg` — Drag `Vetro.app` into `/Applications`
-- `Vetro-0.0.2-arm64.zip` — Zipped `Vetro.app` bundle for scripts / `curl`
+- `Vetro-0.0.1-arm64.dmg` — Drag `Vetro.app` into `/Applications`
+- `Vetro-0.0.1-arm64.zip` — Zipped `Vetro.app` bundle for scripts / `curl`
 - `SHA256SUMS.txt` — Verify downloads with `shasum -a 256 -c SHA256SUMS.txt`
 
 Clear quarantine once after moving `Vetro.app` to `/Applications`:

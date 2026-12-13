@@ -61,7 +61,7 @@ struct VMStoreAndDiskTests {
       URL(fileURLWithPath: "/Applications/Vetro.app/Contents/Helpers/vetro"),
       URL(fileURLWithPath: "/usr/local/bin/vetro"),
       URL(
-        fileURLWithPath: "/Volumes/Vetro 0.0.2/Vetro.app/Contents/MacOS/Vetro"),
+        fileURLWithPath: "/Volumes/Vetro 0.0.1/Vetro.app/Contents/MacOS/Vetro"),
       URL(fileURLWithPath: "/tmp/not-a-repo/build/vetro"),
     ]
     for bin in installedBinaries {
