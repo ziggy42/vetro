@@ -92,7 +92,7 @@ struct MachineIdentityRow: View {
   }
 }
 
-/// Interactive Optical Glass emoji badge button with a curated picker popover.
+/// Interactive emoji icon button with a curated icon picker popover.
 struct EmojiPickerButton: View {
   @Binding var emoji: String
   var size: CGFloat = 48

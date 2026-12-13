@@ -23,19 +23,10 @@ public enum SecurityValidator: Sendable {
     ".vetro", "Library",
   ]
 
-  private static let isoBlockedHomeRelativePaths = [
-    ".ssh", ".gnupg", ".aws", ".kube", ".docker", ".config", ".netrc",
-    "Library",
-  ]
-
   private static let cachedHome = canonicalizeBestEffort(NSHomeDirectory())
   private static let cachedSharedBlockedPaths = blockedPaths(
     home: cachedHome,
     relative: sharedBlockedHomeRelativePaths
-  )
-  private static let cachedISOBlockedPaths = blockedPaths(
-    home: cachedHome,
-    relative: isoBlockedHomeRelativePaths
   )
 
   /// Validates and trims a VM display name.
@@ -217,7 +208,8 @@ public enum SecurityValidator: Sendable {
   /// Validates an entire VM configuration.
   public static func validateConfig(
     _ config: VMConfig,
-    validateISO: Bool = false
+    validateISO: Bool = false,
+    validateSharedFolders: Bool = false
   ) throws {
     try validateVMName(config.name)
     try validateEmoji(config.emoji)
@@ -241,7 +233,9 @@ public enum SecurityValidator: Sendable {
       guard seenTags.insert(tag.lowercased()).inserted else {
         throw VetroError.validation("Duplicate shared folder mount tag: \(tag)")
       }
-      _ = try validateSharedFolderPath(folder.hostPath)
+      if validateSharedFolders {
+        _ = try validateSharedFolderPath(folder.hostPath)
+      }
     }
   }
 
@@ -337,28 +331,8 @@ public enum SecurityValidator: Sendable {
     }
   }
 
-  /// Blocks attaching another VM's disk or sensitive host files as an ISO
-  /// while keeping `.vetro/isos/` (including `~/.vetro/isos/`) and external
-  /// drives under `/Volumes/<drive>/...` allowed.
-  internal static func enforceISOPathDenylist(
-    _ canonical: String,
-    home: String = cachedHome
-  ) throws {
-    if canonical.lowercased() == "/volumes" {
-      throw VetroError.validation("Blocked sensitive host path: \(canonical)")
-    }
-    let resolvedHome =
-      home == cachedHome ? cachedHome : canonicalizeBestEffort(home)
-    let blocked =
-      resolvedHome == cachedHome
-      ? cachedISOBlockedPaths
-      : blockedPaths(home: resolvedHome, relative: isoBlockedHomeRelativePaths)
-    try checkSensitivePaths(
-      canonical,
-      blocked: blocked,
-      match: isSameOrSubpath
-    )
-
+  /// Blocks attaching another VM's disk image under `.vetro/vms/` as an ISO.
+  internal static func enforceISOPathDenylist(_ canonical: String) throws {
     let defaultVMs = canonicalizeBestEffort(
       VMStore.defaultBaseDirectory.appending(path: "vms").path
     )

@@ -3,18 +3,18 @@ import SwiftUI
 import UniformTypeIdentifiers
 import VetroCore
 
-/// Shared Optical Glass design tokens, formatters, and native panel helpers.
+/// Shared UI colors, formatters, and pasteboard helpers.
 enum VetroTheme {
   static let consoleBackdrop = Color.black
 
-  /// Dynamic NSColor matching Optical Glass canvas (`#F4F5F7` Light / `#14161A` Dark).
+  /// Dynamic canvas color (`#F4F5F7` Light / `#14161A` Dark).
   static let canvasNSColor = NSColor(name: nil) { appearance in
     appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
       ? NSColor(red: 0.078, green: 0.086, blue: 0.102, alpha: 1)
       : NSColor(red: 0.957, green: 0.961, blue: 0.969, alpha: 1)
   }
 
-  /// Unified Optical Glass canvas color for Manager, Full Screen, and Console chrome.
+  /// Window canvas background color shared across Manager and Console chrome.
   static let canvasBackground = Color(nsColor: canvasNSColor)
 
   static let curatedEmojis: [String] = [

@@ -1,10 +1,8 @@
 import SwiftUI
 
-/// Bare floating Sliding Panes empty-state graphic mirroring Vetro's App Icon:
-/// two overlapping 16:10 optical glass panes suspended over a whisper-soft
-/// studio glow. Rests completely still (0% idle CPU) and responds smoothly to
-/// mouse hover with 3D depth parallax, skylight tracking, and live frosted
-/// Snell's Law overlap refraction.
+/// Empty-state graphic mirroring Vetro's app icon: two overlapping 16:10
+/// translucent panes that stay still at rest (0% idle CPU) and tilt with
+/// pointer hover unless Reduce Motion is enabled.
 struct OpticalGlassTileView: View {
   var pointer: CGPoint = .zero
 
@@ -79,8 +77,8 @@ struct OpticalGlassTileView: View {
       perspective: 0.45
     )
     .background {
-      // Whisper-soft ambient studio glow outside the 3D layer so it feathers
-      // invisibly to 0.000 alpha well before any edge.
+      // Soft ambient glow outside the 3D layer so it fades to zero alpha well
+      // before any frame edge.
       RadialGradient(
         stops: [
           .init(color: glowColor(1.0), location: 0.0),
@@ -180,7 +178,7 @@ struct OpticalGlassTileView: View {
     return ZStack {
       shape.fill(VetroTheme.canvasBackground)
 
-      // Frosted, Snell's-Law-shifted (+3 pt) live copy of the rear pane.
+      // Blurred, offset (+3 pt) copy of the rear pane visible through the front.
       shape
         .fill(rearFill(isDark: isDark))
         .frame(width: paneSize.width, height: paneSize.height)

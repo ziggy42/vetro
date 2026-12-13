@@ -164,9 +164,14 @@ public enum VZConfigBuilder: Sendable {
     for config: VMConfig
   ) throws -> [VZUSBControllerConfiguration] {
     let controller = VZXHCIControllerConfiguration()
-    if let isoPath = config.isoPath,
-      FileManager.default.fileExists(atPath: isoPath)
-    {
+    if let isoPath = config.isoPath {
+      guard FileManager.default.fileExists(atPath: isoPath) else {
+        throw VetroError.validation(
+          "Installer image not found at '\(isoPath)'. "
+            + "Reconnect the drive, choose another image, or eject it in "
+            + "Settings (or run 'vetro set \(config.name) --eject-iso')."
+        )
+      }
       let isoURL = try SecurityValidator.validateISOPath(isoPath)
       do {
         let attachment = try VZDiskImageStorageDeviceAttachment(
@@ -213,6 +218,12 @@ public enum VZConfigBuilder: Sendable {
     var dirs: [String: VZSharedDirectory] = [:]
     for folder in config.security.sharedFolders {
       let tag = try SecurityValidator.validateMountTag(folder.mountTag)
+      guard FileManager.default.fileExists(atPath: folder.hostPath) else {
+        throw VetroError.validation(
+          "Shared folder not found at '\(folder.hostPath)'. "
+            + "Reconnect the drive or remove it in Settings."
+        )
+      }
       let url = try SecurityValidator.validateSharedFolderPath(folder.hostPath)
       dirs[tag] = VZSharedDirectory(url: url, readOnly: folder.readOnly)
     }

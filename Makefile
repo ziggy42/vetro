@@ -1,23 +1,11 @@
+SHELL := /usr/bin/env bash
 .PHONY: build test lint format check bundle bundle-debug release run clean
 
-CLT_SDK_26 := /Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk
-CLT_TEST_PLUGINS := /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing
-
-ifeq ($(wildcard /Applications/Xcode.app),)
-  ifneq ($(wildcard $(CLT_SDK_26)),)
-    SDK_ENV := SDKROOT=$(CLT_SDK_26)
-  endif
-endif
-
-ifneq ($(wildcard $(CLT_TEST_PLUGINS)),)
-  TEST_FLAGS := -Xswiftc -plugin-path -Xswiftc $(CLT_TEST_PLUGINS)
-endif
-
 build:
-	$(SDK_ENV) swift build
+	source ./scripts/swift-env.sh && swift build
 
 test:
-	$(SDK_ENV) swift test $(TEST_FLAGS)
+	source ./scripts/swift-env.sh && swift test $${VETRO_TEST_PLUGIN_FLAGS[@]+"$${VETRO_TEST_PLUGIN_FLAGS[@]}"}
 
 lint:
 	swift format lint --strict --recursive Sources Tests Package.swift

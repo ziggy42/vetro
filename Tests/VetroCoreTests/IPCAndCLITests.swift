@@ -46,7 +46,7 @@ struct IPCAndCLITests {
     #expect(emptyResp.ok)
     #expect(emptyResp.vms?.isEmpty == true)
 
-    // Create VM over IPC.
+    // Create VM directly via VMStore and sync VMManager over IPC `.refresh`.
     let params = CreateVMParams(
       name: "Agent Box",
       emoji: "🤖",
@@ -57,14 +57,11 @@ struct IPCAndCLITests {
       clipboardSharing: false,
       networkMode: NetworkMode.none
     )
-    let createResp = try await Task.detached {
-      try client.send(IPCRequest(command: .create, create: params))
+    let createdConfig = try store.create(try params.makeConfig())
+    let refreshCreate = try await Task.detached {
+      try client.send(IPCRequest(command: .refresh))
     }.value
-    #expect(createResp.ok)
-    let created = try #require(createResp.vm)
-    #expect(created.name == "Agent Box")
-    #expect(created.emoji == "🤖")
-    #expect(created.networkMode == .none)
+    #expect(refreshCreate.ok)
     #expect(manager.vms.count == 1)
 
     // Info by case-insensitive name.
@@ -72,53 +69,57 @@ struct IPCAndCLITests {
       try client.send(IPCRequest(command: .info, identifier: "agent box"))
     }.value
     #expect(infoByName.ok)
-    #expect(infoByName.vm?.id == created.id)
+    #expect(infoByName.vm?.id == createdConfig.id)
+    #expect(infoByName.vm?.emoji == "🤖")
+    #expect(infoByName.vm?.networkMode == NetworkMode.none)
 
     // Info by UUID.
     let infoByID = try await Task.detached {
       try client.send(
-        IPCRequest(command: .info, identifier: created.id.uuidString)
+        IPCRequest(command: .info, identifier: createdConfig.id.uuidString)
       )
     }.value
     #expect(infoByID.ok)
     #expect(infoByID.vm?.name == "Agent Box")
 
-    // Update VM over IPC (`vetro set`).
+    // Eject ISO via IPC `.ejectISO`.
+    let ejectResp = try await Task.detached {
+      try client.send(IPCRequest(command: .ejectISO, identifier: "Agent Box"))
+    }.value
+    #expect(ejectResp.ok)
+    #expect(ejectResp.vm?.isoPath == nil)
+
+    // Disk edit (`vetro set`) synced into existing stopped VMRuntime on `.refresh`.
     let updateParams = UpdateVMParams(
       name: "Agent Box 2",
-      ejectISO: true,
       clipboardSharing: true,
       networkMode: .nat,
       audioOutputEnabled: false
     )
-    let updateResp = try await Task.detached {
-      try client.send(
-        IPCRequest(
-          command: .update,
-          identifier: "Agent Box",
-          update: updateParams
-        )
-      )
+    let editedConfig = try updateParams.apply(
+      to: try store.load(id: createdConfig.id)
+    )
+    try store.save(editedConfig)
+    let refreshUpdate = try await Task.detached {
+      try client.send(IPCRequest(command: .refresh))
     }.value
-    #expect(updateResp.ok)
-    let updatedVM = try #require(updateResp.vm)
+    #expect(refreshUpdate.ok)
+
+    let updatedResp = try await Task.detached {
+      try client.send(IPCRequest(command: .info, identifier: "Agent Box 2"))
+    }.value
+    let updatedVM = try #require(updatedResp.vm)
     #expect(updatedVM.name == "Agent Box 2")
-    #expect(updatedVM.isoPath == nil)
     #expect(updatedVM.clipboardSharing)
     #expect(updatedVM.networkMode == .nat)
     #expect(!updatedVM.audioOutputEnabled)
 
-    // Refresh over IPC succeeds immediately.
-    let refreshResp = try await Task.detached {
+    // Delete via VMStore and sync over `.refresh`.
+    try store.delete(id: createdConfig.id)
+    let refreshDelete = try await Task.detached {
       try client.send(IPCRequest(command: .refresh))
     }.value
-    #expect(refreshResp.ok)
-
-    // Delete over IPC.
-    let deleteResp = try await Task.detached {
-      try client.send(IPCRequest(command: .delete, identifier: "Agent Box 2"))
-    }.value
-    #expect(deleteResp.ok)
+    #expect(refreshDelete.ok)
     #expect(manager.vms.isEmpty)
 
     // Stop unlinks socket cleanly and sendIfRunning returns nil.
@@ -264,13 +265,14 @@ struct IPCAndCLITests {
     try server.start()
     defer { server.stop() }
 
-    let huge = CreateVMParams(
-      name: String(repeating: "a", count: 256),
-      isoPath: "/tmp/test.iso"
-    )
     let client = IPCClient(socketURL: store.socketURL)
     let resp = try await Task.detached {
-      try client.send(IPCRequest(command: .create, create: huge))
+      try client.send(
+        IPCRequest(
+          command: .info,
+          identifier: String(repeating: "a", count: 256)
+        )
+      )
     }.value
     #expect(!resp.ok)
     #expect(resp.error?.contains("exceeds maximum size") == true)
@@ -350,9 +352,65 @@ struct IPCAndCLITests {
 
   @Test func versionDocsURLAndUsageText() {
     #expect(
-      VetroVersion.docsURL.hasSuffix("/tree/v\(VetroVersion.current)/docs")
+      VetroVersion.docsURL.hasSuffix(
+        "/blob/v\(VetroVersion.current)/docs/README.md"
+      )
     )
     #expect(CLIParser.usageText.contains("Docs: \(VetroVersion.docsURL)"))
+    #expect(!CLIParser.usageText.contains("--headless"))
+  }
+
+  @Test func cliParserTreatsOptionValuesLiterally() throws {
+    let dashH = try CLIParser.parse(["set", "myvm", "--name", "-h"])
+    #expect(
+      dashH
+        == CLIInvocation(
+          command: .set(identifier: "myvm", params: UpdateVMParams(name: "-h")),
+          json: false
+        )
+    )
+
+    let dashJSON = try CLIParser.parse(["set", "myvm", "--name", "--json"])
+    #expect(
+      dashJSON
+        == CLIInvocation(
+          command: .set(
+            identifier: "myvm",
+            params: UpdateVMParams(name: "--json")
+          ),
+          json: false
+        )
+    )
+
+    let dashVWithJSON = try CLIParser.parse([
+      "set", "myvm", "--name", "-V", "--json",
+    ])
+    #expect(
+      dashVWithJSON
+        == CLIInvocation(
+          command: .set(identifier: "myvm", params: UpdateVMParams(name: "-V")),
+          json: true
+        )
+    )
+
+    let createFlagLikeValue = try CLIParser.parse([
+      "create", "myvm", "--iso", "/tmp/--help.iso", "--emoji", "-h",
+    ])
+    #expect(
+      createFlagLikeValue
+        == CLIInvocation(
+          command: .create(
+            CreateVMParams(
+              name: "myvm",
+              emoji: "-h",
+              isoPath: "/tmp/--help.iso",
+              clipboardSharing: false,
+              networkMode: .nat
+            )
+          ),
+          json: false
+        )
+    )
   }
 
   @Test func cliParserParsesAllSubcommandsAndFlags() throws {
@@ -393,18 +451,11 @@ struct IPCAndCLITests {
     )
     #expect(
       try CLIParser.parse(["run", "Ubuntu"])
-        == CLIInvocation(
-          command: .run(identifier: "Ubuntu", headless: false),
-          json: false
-        )
+        == CLIInvocation(command: .run(identifier: "Ubuntu"), json: false)
     )
-    #expect(
-      try CLIParser.parse(["run", "Ubuntu", "--headless"])
-        == CLIInvocation(
-          command: .run(identifier: "Ubuntu", headless: true),
-          json: false
-        )
-    )
+    #expect(throws: CLIUsageError.self) {
+      _ = try CLIParser.parse(["run", "Ubuntu", "--headless"])
+    }
     #expect(
       try CLIParser.parse(["shell", "🐧"])
         == CLIInvocation(command: .shell(identifier: "🐧"), json: false)
@@ -778,10 +829,27 @@ struct IPCAndCLITests {
     // Preserves normal SGR colors, cursor controls, and UTF-8 emoji whose
     // continuation bytes include 0x9F and 0x90 (🐧 = F0 9F 90 A7).
     let safeInput = Array(
-      "\u{1B}[32m🐧 Ubuntu Café\u{1B}[0m\r\n\u{1B}[2J\u{1B}[H".utf8
+      "\u{1B}[32m🐧 Ubuntu Café ©2026 20° £5\u{1B}[0m\r\n\u{1B}[2J\u{1B}[H"
+        .utf8
     )
     #expect(liveSanitizer.sanitize(safeInput) == safeInput)
     #expect(replaySanitizer.sanitize(safeInput) == safeInput)
+
+    // UTF-8 2-byte C1 controls (0xC2 0x80..0x9F) are blocked even when split
+    // across chunk boundaries, while valid Latin-1 UTF-8 (© = 0xC2 0xA9) passes
+    // through intact across chunk boundaries.
+    var c1Sanitizer = TerminalOutputSanitizer(stripDeviceQueries: false)
+    let c1Chunks: [[UInt8]] = [
+      [UInt8(ascii: "A"), 0xC2],  // split UTF-8 C1 OSC (C2 9D)
+      [0x9D] + Array("52;c;cHdu".utf8) + [0xC2],  // split UTF-8 ST (C2 9C)
+      [0x9C, UInt8(ascii: "B"), 0xC2],  // split UTF-8 C1 CSI XTWINOPS (C2 9B)
+      [0x9B] + Array("8;50;100t".utf8) + [0xC2, 0x9B] + Array("32m".utf8),
+      [0xC2, 0x90] + Array("dcs-payload".utf8) + [0x07],  // UTF-8 C1 DCS
+      [0xC2, 0x85, 0xC2],  // NEL dropped; split © (C2 A9)
+      [0xA9, UInt8(ascii: "Z")],
+    ]
+    let c1Result = c1Chunks.flatMap { c1Sanitizer.sanitize($0) }
+    #expect(String(decoding: c1Result, as: UTF8.self) == "AB\u{1B}[32m©Z")
 
     // Live mode allows CSI DSR (`\e[6n`, `\e[?6n`) and DA (`\e[c`) for
     // `agetty`/`resize`/`vim`, while replay mode strips them to prevent ghost
@@ -955,5 +1023,27 @@ struct IPCAndCLITests {
     }
     #expect(idOffsets[0] == idOffsets[1])
     #expect(idOffsets[1] == idOffsets[2])
+  }
+
+  @Test func ipcLongSocketPathReturnsNilWithoutLeakingFD() throws {
+    let deep = String(repeating: "/longdir", count: 18) + "/vetro.sock"
+    #expect(deep.utf8.count > IPCSocketIO.maxUnixPathBytes)
+    let client = IPCClient(socketURL: URL(fileURLWithPath: deep))
+
+    func probeOpenFDCount() -> Int {
+      (0..<Int32(512)).reduce(0) { count, fd in
+        fcntl(fd, F_GETFD) >= 0 ? count + 1 : count
+      }
+    }
+
+    let before = probeOpenFDCount()
+    for _ in 0..<200 {
+      let resp = try client.sendIfRunning(IPCRequest(command: .list))
+      #expect(resp == nil)
+    }
+    let after = probeOpenFDCount()
+    // 200 iterations would leak +200 FDs if connectIfListening leaked a socket;
+    // allow slack for unrelated tests executing in parallel.
+    #expect(after - before < 100)
   }
 }

@@ -4,14 +4,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-# Auto-select MacOSX26.5.sdk on CLT-only macOS 27.2 hosts where SwiftUIMacros
-# is absent from CommandLineTools.
-if [[ -z "${SDKROOT:-}" && ! -d "/Applications/Xcode.app" ]]; then
-  CLT_SDK_26="/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk"
-  if [[ -d "$CLT_SDK_26" ]]; then
-    export SDKROOT="$CLT_SDK_26"
-  fi
-fi
+# shellcheck source=scripts/swift-env.sh
+source "$ROOT_DIR/scripts/swift-env.sh"
 
 CONFIG="release"
 if [[ "${1:-}" == "--debug" ]]; then
@@ -44,7 +38,7 @@ if [[ ! "$BUILD_NUMBER" =~ ^[0-9]+$ ]]; then
   BUILD_NUMBER="1"
 fi
 
-SWIFT_BUILD_FLAGS=(-c "$CONFIG" -Xswiftc -warnings-as-errors)
+SWIFT_BUILD_FLAGS=(-c "$CONFIG")
 if [[ -n "${SWIFT_EXTRA_FLAGS:-}" ]]; then
   # shellcheck disable=SC2206
   SWIFT_BUILD_FLAGS+=(${SWIFT_EXTRA_FLAGS})

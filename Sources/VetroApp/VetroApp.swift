@@ -218,15 +218,14 @@ final class WorkspaceCoordinator {
   }
 }
 
-/// Handles macOS desktop activation, IPC server lifecycle, sleep/wake, Dock
-/// reopen & right-click menu, and graceful quit confirmation while keeping
-/// running VMs alive when windows close.
+/// Handles macOS desktop activation, IPC server lifecycle, Dock reopen &
+/// right-click menu, and graceful quit confirmation while keeping running VMs
+/// alive when windows close.
 @MainActor
 final class VetroAppDelegate: NSObject, NSApplicationDelegate {
   let manager = VMManager()
   lazy var coordinator = WorkspaceCoordinator(manager: manager)
   private var ipcServer: IPCServer?
-  private var workspaceObservers: [NSObjectProtocol] = []
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     NSApp.setActivationPolicy(.regular)
@@ -246,7 +245,6 @@ final class VetroAppDelegate: NSObject, NSApplicationDelegate {
         manager.lastError = error.localizedDescription
       }
     }
-    registerSleepWakeObservers()
     NSApp.activate()
     ensureMainWindowPresentedOnLaunch()
   }
@@ -358,30 +356,8 @@ final class VetroAppDelegate: NSObject, NSApplicationDelegate {
   }
 
   func applicationWillTerminate(_ notification: Notification) {
-    let center = NSWorkspace.shared.notificationCenter
-    for observer in workspaceObservers {
-      center.removeObserver(observer)
-    }
-    workspaceObservers.removeAll()
     ipcServer?.stop()
     ipcServer = nil
-  }
-
-  private func registerSleepWakeObservers() {
-    guard workspaceObservers.isEmpty else { return }
-    let center = NSWorkspace.shared.notificationCenter
-    let pairs: [(Notification.Name, @MainActor (VMManager) -> Void)] = [
-      (NSWorkspace.willSleepNotification, { $0.handleHostWillSleep() }),
-      (NSWorkspace.didWakeNotification, { $0.handleHostDidWake() }),
-    ]
-    workspaceObservers = pairs.map { name, handler in
-      center.addObserver(forName: name, object: nil, queue: .main) {
-        [weak self] _ in
-        Task { @MainActor in
-          if let manager = self?.manager { handler(manager) }
-        }
-      }
-    }
   }
 
   func applicationShouldTerminate(
@@ -866,8 +842,8 @@ struct VetroCommands: Commands {
   }
 }
 
-/// Main Optical Glass VM Manager window hosting ManagerView, sheets, and
-/// destructive delete / error dialogs.
+/// Main VM Manager window hosting ManagerView, sheets, and confirmation/error
+/// dialogs.
 struct ManagerWindowView: View {
   let manager: VMManager
   @Bindable var coordinator: WorkspaceCoordinator

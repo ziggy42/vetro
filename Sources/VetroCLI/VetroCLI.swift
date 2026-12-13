@@ -64,7 +64,11 @@ struct VetroCLI {
       ) {
         vms = resp.vms ?? []
       } else {
-        vms = try store.loadAll().map { cfg in
+        let (configs, warnings) = try store.loadAllWithDiagnostics()
+        for warning in warnings {
+          fputs("Warning: \(warning)\n", stderr)
+        }
+        vms = configs.map { cfg in
           let locked = store.isLocked(id: cfg.id)
           return VMInfo(
             config: cfg,
@@ -81,10 +85,9 @@ struct VetroCLI {
 
     case .info(let id):
       let vm: VMInfo
-      if let resp = try sendIfRunningChecked(
-        IPCRequest(command: .info, identifier: id),
-        via: client
-      ) {
+      if let resp = try client.sendIfRunning(
+        IPCRequest(command: .info, identifier: id)
+      ), resp.ok {
         vm = try unwrapVM(resp)
       } else {
         let cfg = try VMStore.resolveConfig(
@@ -105,18 +108,11 @@ struct VetroCLI {
         URL(
           fileURLWithPath: (params.isoPath as NSString).expandingTildeInPath
         ).standardizedFileURL.path
-      let vm: VMInfo
-      if let resp = try sendIfRunningChecked(
-        IPCRequest(command: .create, create: params),
-        via: client
-      ) {
-        vm = try unwrapVM(resp)
-      } else {
-        vm = VMInfo(
-          config: try store.create(try params.makeConfig()),
-          state: .stopped
-        )
-      }
+      let vm = VMInfo(
+        config: try store.create(try params.makeConfig()),
+        state: .stopped
+      )
+      notifyAppRefresh(via: client)
       emit(
         IPCResponse(ok: true, message: "Created \(vm.name)", vm: vm),
         text: "Created \(vm.emoji) \(vm.name) (\(vm.id.uuidString))",
@@ -131,11 +127,23 @@ struct VetroCLI {
           ).standardizedFileURL.path
       }
       let vm: VMInfo
-      if let resp = try sendIfRunningChecked(
-        IPCRequest(command: .update, identifier: id, update: params),
-        via: client
-      ) {
-        vm = try unwrapVM(resp)
+      if params.isEjectISOOnly,
+        let infoResp = try sendIfRunningChecked(
+          IPCRequest(command: .info, identifier: id),
+          via: client
+        ),
+        let running = infoResp.vm,
+        !running.runningExternally,
+        running.state == VMState.running.rawValue
+          || running.state == VMState.paused.rawValue
+      {
+        guard
+          let ejectResp = try sendIfRunningChecked(
+            IPCRequest(command: .ejectISO, identifier: id),
+            via: client
+          )
+        else { throw VetroError.operation(appNotRunning) }
+        vm = try unwrapVM(ejectResp)
       } else {
         let cfg = try VMStore.resolveConfig(
           identifier: id,
@@ -143,6 +151,8 @@ struct VetroCLI {
         )
         let runtime = VMRuntime(config: cfg, store: store)
         try runtime.updateConfig(try params.apply(to: cfg))
+        notifyAppRefresh(via: client)
+        runtime.refreshExternalLockState()
         vm = runtime.makeInfo()
       }
       emit(
@@ -166,42 +176,35 @@ struct VetroCLI {
     case .resume(let id):
       try control(.resume, id: id, verb: "Resumed", via: client, json: json)
     case .stop(let id, let force):
-      try control(
-        force ? .forceStop : .stop,
-        id: id,
-        verb: "Stopped",
-        via: client,
+      try stopVM(
+        identifier: id,
+        force: force,
+        store: store,
+        client: client,
         json: json
       )
 
     case .delete(let id, let confirmed):
       if !confirmed, !(try confirmDelete(id, json: json)) { return }
-      if let resp = try sendIfRunningChecked(
-        IPCRequest(command: .delete, identifier: id),
-        via: client
-      ) {
-        emit(resp, text: resp.message ?? "Deleted \(id)", json: json)
-      } else {
-        let cfg = try VMStore.resolveConfig(
-          identifier: id,
-          in: try store.loadAll()
-        )
-        try store.delete(id: cfg.id)
-        emit(
-          IPCResponse(
-            ok: true,
-            message: "Deleted \(cfg.name)",
-            vm: VMInfo(config: cfg, state: .stopped)
-          ),
-          text: "Deleted \(cfg.emoji) \(cfg.name)",
-          json: json
-        )
-      }
+      let cfg = try VMStore.resolveConfig(
+        identifier: id,
+        in: try store.loadAll()
+      )
+      try store.delete(id: cfg.id)
+      notifyAppRefresh(via: client)
+      emit(
+        IPCResponse(
+          ok: true,
+          message: "Deleted \(cfg.name)",
+          vm: VMInfo(config: cfg, state: .stopped)
+        ),
+        text: "Deleted \(cfg.emoji) \(cfg.name)",
+        json: json
+      )
 
-    case .run(let id, let headless):
+    case .run(let id):
       try await runStandalone(
         identifier: id,
-        headless: headless,
         store: store,
         client: client,
         json: json
@@ -373,7 +376,6 @@ struct VetroCLI {
   @MainActor
   private static func runStandalone(
     identifier: String,
-    headless: Bool,
     store: VMStore,
     client: IPCClient,
     json: Bool
@@ -394,22 +396,9 @@ struct VetroCLI {
       in: try store.loadAll()
     )
     let runtime = VMRuntime(config: config, store: store)
-    try await runtime.start(headless: headless)
-    let refreshClient = IPCClient(
-      socketURL: store.socketURL,
-      ioTimeoutSeconds: 1
-    )
-    Task.detached(priority: .utility) {
-      _ = try? refreshClient.sendIfRunning(IPCRequest(command: .refresh))
-    }
-    defer {
-      _ = try? refreshClient.sendIfRunning(IPCRequest(command: .refresh))
-    }
-
-    let interactiveTTY =
-      !json && isatty(STDIN_FILENO) != 0 && isatty(STDOUT_FILENO) != 0
 
     var stopRequested = false
+    var forceStopRequested = false
     let requestShutdown: @MainActor () -> Void = {
       restoreTerminal()
       if activeConsoleFD >= 0 {
@@ -429,94 +418,122 @@ struct VetroCLI {
           if runtime.state.isActive { try? await runtime.forceStop() }
         }
       } else {
+        forceStopRequested = true
         if !json { fputs("\nForcing power off...\n", stderr) }
         Task { @MainActor in try? await runtime.forceStop() }
       }
     }
 
+    let requestForceStop: @MainActor () -> Void = {
+      restoreTerminal()
+      if activeConsoleFD >= 0 {
+        _ = Darwin.shutdown(activeConsoleFD, SHUT_RDWR)
+      }
+      stopRequested = true
+      forceStopRequested = true
+      if !json { fputs("\nForcing power off...\n", stderr) }
+      Task { @MainActor in try? await runtime.forceStop() }
+    }
+
     var sources: [DispatchSourceSignal] = []
-    for sig in [SIGINT, SIGTERM] {
+    for sig in [SIGINT, SIGTERM, SIGHUP] {
       signal(sig, SIG_IGN)
       let src = DispatchSource.makeSignalSource(signal: sig, queue: .main)
       src.setEventHandler { MainActor.assumeIsolated { requestShutdown() } }
       src.resume()
       sources.append(src)
     }
+    signal(SIGUSR1, SIG_IGN)
+    let forceSrc = DispatchSource.makeSignalSource(
+      signal: SIGUSR1,
+      queue: .main
+    )
+    forceSrc.setEventHandler {
+      MainActor.assumeIsolated { requestForceStop() }
+    }
+    forceSrc.resume()
+    sources.append(forceSrc)
     defer { for src in sources { src.cancel() } }
 
-    if interactiveTTY, let console = runtime.serialConsole {
-      try console.reserveClient()
-      var pair: [Int32] = [-1, -1]
-      guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else {
-        let err = POSIXIO.errorString()
-        console.releaseReservation()
-        try? await runtime.forceStop()
-        throw VetroError.operation("socketpair failed: \(err)")
-      }
-      var one: Int32 = 1
-      for fd in pair {
-        _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
-        _ = setsockopt(
-          fd,
-          SOL_SOCKET,
-          SO_NOSIGPIPE,
-          &one,
-          socklen_t(MemoryLayout<Int32>.size)
-        )
-      }
-      let serverFD = pair[0]
-      let clientFD = pair[1]
-      var sendTV = timeval(
-        tv_sec: IPCConstants.consoleWriteTimeoutSeconds,
-        tv_usec: 0
-      )
-      _ = setsockopt(
-        serverFD,
-        SOL_SOCKET,
-        SO_SNDTIMEO,
-        &sendTV,
-        socklen_t(MemoryLayout<timeval>.size)
-      )
-      activeConsoleFD = clientFD
-      defer {
-        activeConsoleFD = -1
-        Darwin.close(clientFD)
-      }
+    try await runtime.start(headless: true)
+    Task.detached(priority: .utility) {
+      notifyAppRefresh(via: client)
+    }
+    defer { notifyAppRefresh(via: client) }
 
-      print(
-        "Running \(runtime.config.emoji) \(runtime.config.name) "
-          + "(press Enter, then ~. to stop, or Ctrl-])."
-      )
-      fflush(stdout)
-
-      enterRawTerminal()
-      defer { restoreTerminal() }
-      let hupSources = installTermRestoreSignals([SIGHUP])
-      defer { for src in hupSources { src.cancel() } }
-
-      DispatchQueue.global().async {
-        console.bridgeReservedClient(fd: serverFD)
-        Darwin.close(serverFD)
-      }
-      let stoppedByUser = await Task.detached {
-        VetroCLI.bridgeSanitizedStream(fd: clientFD, initialOutput: Data())
-      }.value
-      restoreTerminal()
-      if stoppedByUser && runtime.state.isActive {
-        requestShutdown()
-      }
+    if forceStopRequested {
+      if runtime.state.isActive { try? await runtime.forceStop() }
+    } else if stopRequested {
+      if runtime.state == .running { try? runtime.requestStop() }
     } else {
-      emit(
-        IPCResponse(
-          ok: true,
-          message: "Running \(runtime.config.name)",
-          vm: runtime.makeInfo()
-        ),
-        text: "Running \(runtime.config.emoji) \(runtime.config.name) "
-          + "(\(runtime.id.uuidString)). Press Ctrl-C to shut down.",
-        json: json
-      )
-      fflush(stdout)
+      let interactiveTTY =
+        !json && isatty(STDIN_FILENO) != 0 && isatty(STDOUT_FILENO) != 0
+      if interactiveTTY, let console = runtime.serialConsole {
+        try console.reserveClient()
+        var pair: [Int32] = [-1, -1]
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else {
+          let err = POSIXIO.errorString()
+          console.releaseReservation()
+          try? await runtime.forceStop()
+          throw VetroError.operation("socketpair failed: \(err)")
+        }
+        var one: Int32 = 1
+        for fd in pair {
+          _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
+          _ = setsockopt(
+            fd,
+            SOL_SOCKET,
+            SO_NOSIGPIPE,
+            &one,
+            socklen_t(MemoryLayout<Int32>.size)
+          )
+        }
+        let serverFD = pair[0]
+        let clientFD = pair[1]
+        var sendTV = timeval(
+          tv_sec: IPCConstants.consoleWriteTimeoutSeconds,
+          tv_usec: 0
+        )
+        _ = setsockopt(
+          serverFD,
+          SOL_SOCKET,
+          SO_SNDTIMEO,
+          &sendTV,
+          socklen_t(MemoryLayout<timeval>.size)
+        )
+        activeConsoleFD = clientFD
+        defer {
+          activeConsoleFD = -1
+          Darwin.close(clientFD)
+        }
+
+        print(
+          "Running \(runtime.config.emoji) \(runtime.config.name) "
+            + "(press Enter, then ~. to stop, or Ctrl-])."
+        )
+        fflush(stdout)
+
+        enterRawTerminal()
+        defer { restoreTerminal() }
+
+        DispatchQueue.global().async {
+          console.bridgeReservedClient(fd: serverFD)
+          Darwin.close(serverFD)
+        }
+        let stoppedByUser = await Task.detached {
+          VetroCLI.bridgeSanitizedStream(fd: clientFD, initialOutput: Data())
+        }.value
+        restoreTerminal()
+        if stoppedByUser && runtime.state.isActive {
+          requestShutdown()
+        }
+      } else if !json {
+        print(
+          "Running \(runtime.config.emoji) \(runtime.config.name) "
+            + "(\(runtime.id.uuidString)). Press Ctrl-C to shut down."
+        )
+        fflush(stdout)
+      }
     }
 
     await runtime.waitUntilInactive()
@@ -537,6 +554,115 @@ struct VetroCLI {
   }
 
   // MARK: - Helpers
+
+  private static func notifyAppRefresh(via client: IPCClient) {
+    let fast = IPCClient(socketURL: client.socketURL, ioTimeoutSeconds: 1)
+    _ = try? fast.sendIfRunning(IPCRequest(command: .refresh))
+  }
+
+  private static func stopVM(
+    identifier: String,
+    force: Bool,
+    store: VMStore,
+    client: IPCClient,
+    json: Bool
+  ) throws {
+    if let infoResp = try sendIfRunningChecked(
+      IPCRequest(command: .info, identifier: identifier),
+      via: client
+    ),
+      let vm = infoResp.vm,
+      !vm.runningExternally,
+      vm.state != VMState.stopped.rawValue,
+      vm.state != VMState.error.rawValue
+    {
+      try control(
+        force ? .forceStop : .stop,
+        id: identifier,
+        verb: "Stopped",
+        via: client,
+        json: json
+      )
+      return
+    }
+
+    let cfg = try VMStore.resolveConfig(
+      identifier: identifier,
+      in: try store.loadAll()
+    )
+    guard let pid = store.holderPID(id: cfg.id) else {
+      throw VetroError.operation("'\(cfg.name)' is not running")
+    }
+    guard pid > 1, pid != getpid(), isVetroCLIProcess(pid: pid) else {
+      throw VetroError.operation(
+        "'\(cfg.name)' is locked by PID \(pid) (not a standalone vetro process)"
+      )
+    }
+    if force {
+      if kill(pid, SIGUSR1) != 0 && errno != ESRCH {
+        throw VetroError.operation(
+          "failed to signal PID \(pid): \(POSIXIO.errorString())"
+        )
+      }
+      let deadline = ContinuousClock.now + .milliseconds(1_500)
+      while ContinuousClock.now < deadline,
+        store.holderPID(id: cfg.id) == pid
+      {
+        usleep(50_000)
+      }
+      if store.holderPID(id: cfg.id) == pid {
+        _ = kill(pid, SIGKILL)
+        let killDeadline = ContinuousClock.now + .milliseconds(500)
+        while ContinuousClock.now < killDeadline,
+          store.holderPID(id: cfg.id) == pid
+        {
+          usleep(25_000)
+        }
+      }
+      if store.holderPID(id: cfg.id) == pid {
+        throw VetroError.operation(
+          "failed to stop '\(cfg.name)' (PID \(pid) still holds lock)"
+        )
+      }
+      notifyAppRefresh(via: client)
+      let msg = "Stopped \(cfg.name)"
+      emit(
+        IPCResponse(
+          ok: true,
+          message: msg,
+          vm: VMInfo(config: cfg, state: .stopped)
+        ),
+        text: msg,
+        json: json
+      )
+    } else {
+      if kill(pid, SIGTERM) != 0 && errno != ESRCH {
+        throw VetroError.operation(
+          "failed to signal PID \(pid): \(POSIXIO.errorString())"
+        )
+      }
+      let msg = "Sent shutdown signal to \(cfg.name)"
+      emit(
+        IPCResponse(
+          ok: true,
+          message: msg,
+          vm: VMInfo(config: cfg, state: .running, runningExternally: true)
+        ),
+        text: msg,
+        json: json
+      )
+    }
+  }
+
+  private static func isVetroCLIProcess(pid: pid_t) -> Bool {
+    var buf = [CChar](repeating: 0, count: 4_096)
+    let len = proc_pidpath(pid, &buf, UInt32(buf.count))
+    guard len > 0 else { return false }
+    let path = buf.withUnsafeBufferPointer {
+      String(cString: $0.baseAddress!)
+    }
+    return URL(fileURLWithPath: path).lastPathComponent == "vetro"
+  }
 
   private static func control(
     _ cmd: IPCCommand,

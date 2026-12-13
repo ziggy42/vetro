@@ -1,7 +1,8 @@
 import Foundation
 import Testing
-import VetroCore
 import Virtualization
+
+@testable import VetroCore
 
 @Suite("VZConfigBuilder & VMManager")
 struct VZConfigBuilderTests {
@@ -252,7 +253,7 @@ struct VZConfigBuilderTests {
     #expect(vzConfig.networkDevices.count == 1)
   }
 
-  @Test func deletedISOSkipsUSBAttachmentAtBuildTime() throws {
+  @Test func missingISOThrowsActionableErrorAtBuildTime() throws {
     let (tempDir, store) = makeTempStore()
     defer { try? FileManager.default.removeItem(at: tempDir) }
 
@@ -265,29 +266,37 @@ struct VZConfigBuilderTests {
     )
     try FileManager.default.removeItem(at: isoURL)
 
-    let vzConfig = try buildForTest(config, store: store)
-    let xhci = try #require(
-      vzConfig.usbControllers.first as? VZXHCIControllerConfiguration
-    )
-    #expect(xhci.usbDevices.isEmpty)
+    do {
+      _ = try buildForTest(config, store: store)
+      Issue.record("Expected missing ISO to throw validation error")
+    } catch VetroError.validation(let message) {
+      #expect(message.contains("Installer image not found"))
+      #expect(message.contains("--eject-iso"))
+    }
   }
 
   @Test
   @MainActor
-  func sleepWakeTrackingAndShutdownFlagDefaults() async throws {
+  func pausedVMCanForceStopAndStopGracefullyAttemptsResumeFirst() async throws {
     let (tempDir, store) = makeTempStore()
     defer { try? FileManager.default.removeItem(at: tempDir) }
 
-    let manager = VMManager(store: store)
-    let runtime = try manager.createVM(VMConfig.makeDefault(name: "Quiet VM"))
-    #expect(!runtime.isShutdownRequested)
-    #expect(manager.sleepPausedVMIDs.isEmpty)
+    let cfg = try store.create(VMConfig.makeDefault(name: "Paused Box"))
+    let runtime = VMRuntime(config: cfg, store: store)
 
-    // Stopped VMs are never added to sleepPausedVMIDs.
-    await manager.handleHostWillSleep().value
-    #expect(manager.sleepPausedVMIDs.isEmpty)
-    await manager.handleHostDidWake().value
-    #expect(manager.sleepPausedVMIDs.isEmpty)
+    // Calling stopGracefully on a paused VM attempts resume first (failing
+    // with "VM must be paused" only if not paused, or missing VZ instance).
+    runtime.setStateForTesting(.paused)
+    do {
+      try await runtime.stopGracefully()
+      Issue.record("Expected stopGracefully without VZVirtualMachine to fail")
+    } catch VetroError.operation(let message) {
+      #expect(message.contains("paused"))
+    }
+
+    // forceStop cleanly transitions a paused runtime back to stopped.
+    runtime.setStateForTesting(.paused)
+    try await runtime.forceStop()
     #expect(runtime.state == .stopped)
   }
 }

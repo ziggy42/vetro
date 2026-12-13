@@ -1,5 +1,131 @@
 import Foundation
 
+/// Parameters for `vetro create`.
+public struct CreateVMParams: Sendable, Equatable {
+  public let name: String
+  public let emoji: String?
+  public var isoPath: String
+  public let cpuCount: Int?
+  public let memoryGiB: Int?
+  public let diskSizeGiB: Int?
+  public let clipboardSharing: Bool?
+  public let networkMode: NetworkMode?
+
+  public init(
+    name: String,
+    emoji: String? = nil,
+    isoPath: String,
+    cpuCount: Int? = nil,
+    memoryGiB: Int? = nil,
+    diskSizeGiB: Int? = nil,
+    clipboardSharing: Bool? = nil,
+    networkMode: NetworkMode? = nil
+  ) {
+    self.name = name
+    self.emoji = emoji
+    self.isoPath = isoPath
+    self.cpuCount = cpuCount
+    self.memoryGiB = memoryGiB
+    self.diskSizeGiB = diskSizeGiB
+    self.clipboardSharing = clipboardSharing
+    self.networkMode = networkMode
+  }
+
+  public func makeConfig() throws -> VMConfig {
+    let iso = try SecurityValidator.validateISOPath(isoPath)
+    var cfg = VMConfig.makeDefault(
+      name: name,
+      emoji: emoji ?? "🐧",
+      isoPath: iso.path
+    )
+    if let cpuCount { cfg.cpuCount = cpuCount }
+    if let memoryGiB { cfg.memoryGiB = memoryGiB }
+    if let diskSizeGiB { cfg.diskSizeGiB = diskSizeGiB }
+    if let clipboardSharing { cfg.security.clipboardSharing = clipboardSharing }
+    if let networkMode { cfg.security.networkMode = networkMode }
+    try SecurityValidator.validateConfig(cfg)
+    return cfg
+  }
+}
+
+/// Parameters for `vetro set`.
+public struct UpdateVMParams: Sendable, Equatable {
+  public var name: String?
+  public var emoji: String?
+  public var cpuCount: Int?
+  public var memoryGiB: Int?
+  public var diskSizeGiB: Int?
+  public var isoPath: String?
+  public var ejectISO: Bool
+  public var clipboardSharing: Bool?
+  public var networkMode: NetworkMode?
+  public var audioOutputEnabled: Bool?
+  public var microphoneEnabled: Bool?
+
+  public init(
+    name: String? = nil,
+    emoji: String? = nil,
+    cpuCount: Int? = nil,
+    memoryGiB: Int? = nil,
+    diskSizeGiB: Int? = nil,
+    isoPath: String? = nil,
+    ejectISO: Bool = false,
+    clipboardSharing: Bool? = nil,
+    networkMode: NetworkMode? = nil,
+    audioOutputEnabled: Bool? = nil,
+    microphoneEnabled: Bool? = nil
+  ) {
+    self.name = name
+    self.emoji = emoji
+    self.cpuCount = cpuCount
+    self.memoryGiB = memoryGiB
+    self.diskSizeGiB = diskSizeGiB
+    self.isoPath = isoPath
+    self.ejectISO = ejectISO
+    self.clipboardSharing = clipboardSharing
+    self.networkMode = networkMode
+    self.audioOutputEnabled = audioOutputEnabled
+    self.microphoneEnabled = microphoneEnabled
+  }
+
+  public var isEmpty: Bool {
+    name == nil && emoji == nil && cpuCount == nil && memoryGiB == nil
+      && diskSizeGiB == nil && isoPath == nil && !ejectISO
+      && clipboardSharing == nil && networkMode == nil
+      && audioOutputEnabled == nil && microphoneEnabled == nil
+  }
+
+  public var isEjectISOOnly: Bool {
+    ejectISO && name == nil && emoji == nil && cpuCount == nil
+      && memoryGiB == nil && diskSizeGiB == nil && isoPath == nil
+      && clipboardSharing == nil && networkMode == nil
+      && audioOutputEnabled == nil && microphoneEnabled == nil
+  }
+
+  public func apply(to base: VMConfig) throws -> VMConfig {
+    var cfg = base
+    if let name { cfg.name = name }
+    if let emoji { cfg.emoji = emoji }
+    if let cpuCount { cfg.cpuCount = cpuCount }
+    if let memoryGiB { cfg.memoryGiB = memoryGiB }
+    if let diskSizeGiB { cfg.diskSizeGiB = diskSizeGiB }
+    if ejectISO {
+      cfg.isoPath = nil
+    } else if let isoPath {
+      cfg.isoPath = try SecurityValidator.validateISOPath(isoPath).path
+    }
+    if let clipboardSharing { cfg.security.clipboardSharing = clipboardSharing }
+    if let networkMode { cfg.security.networkMode = networkMode }
+    if let audioOutputEnabled {
+      cfg.security.audioOutputEnabled = audioOutputEnabled
+    }
+    if let microphoneEnabled {
+      cfg.security.microphoneEnabled = microphoneEnabled
+    }
+    return cfg
+  }
+}
+
 /// Parsed `vetro` CLI command.
 public enum CLICommand: Sendable, Equatable {
   case help
@@ -10,7 +136,7 @@ public enum CLICommand: Sendable, Equatable {
   case create(CreateVMParams)
   case set(identifier: String, params: UpdateVMParams)
   case start(identifier: String)
-  case run(identifier: String, headless: Bool)
+  case run(identifier: String)
   case shell(identifier: String)
   case pause(identifier: String)
   case resume(identifier: String)
@@ -47,8 +173,7 @@ public enum CLIParser: Sendable {
       create <name> --iso <path>         Create a new machine
       set <name|emoji|id> [options]      Update a machine's settings
       start <name|emoji|id>              Start a machine in Vetro.app
-      run <name|emoji|id> [--headless]   Run in this terminal (serial, no GUI)
-                                         --headless omits the virtual GPU
+      run <name|emoji|id>                Run headless in this terminal (serial)
       shell <name|emoji|id>              Attach native terminal to VM console
       pause <name|emoji|id>              Pause a running machine
       resume <name|emoji|id>             Resume a paused machine
@@ -101,14 +226,32 @@ public enum CLIParser: Sendable {
         resize   (or: stty rows $(tput lines) cols $(tput cols))
     """
 
+  private static let valueOptions: Set<String> = [
+    "--name", "--emoji", "--iso", "--cpus", "--memory", "--disk",
+  ]
+
   /// Parses raw CLI arguments (excluding argv[0]).
   public static func parse(_ args: [String]) throws -> CLIInvocation {
-    let json = args.contains("--json")
-    let sawHelp = args.contains("-h") || args.contains("--help")
-    let sawVersion = args.contains("-V") || args.contains("--version")
-    let filtered = args.filter {
-      $0 != "--json" && $0 != "-h" && $0 != "--help" && $0 != "-V"
-        && $0 != "--version"
+    var json = false
+    var sawHelp = false
+    var sawVersion = false
+    var filtered: [String] = []
+    var skipNext = false
+
+    for arg in args {
+      if skipNext {
+        filtered.append(arg)
+        skipNext = false
+        continue
+      }
+      switch arg {
+      case "--json": json = true
+      case "-h", "--help": sawHelp = true
+      case "-V", "--version": sawVersion = true
+      default:
+        filtered.append(arg)
+        if valueOptions.contains(arg) { skipNext = true }
+      }
     }
 
     if sawHelp {
@@ -147,13 +290,7 @@ public enum CLIParser: Sendable {
     case "start":
       command = .start(identifier: try parseIdentifier(rest, command: "start"))
     case "run":
-      let (id, headless) = try parseIdentifierWithFlag(
-        rest,
-        command: "run",
-        flags: ["--headless"],
-        usage: "usage: vetro run <name|id> [--headless]"
-      )
-      command = .run(identifier: id, headless: headless)
+      command = .run(identifier: try parseIdentifier(rest, command: "run"))
     case "shell":
       command = .shell(identifier: try parseIdentifier(rest, command: "shell"))
     case "pause":

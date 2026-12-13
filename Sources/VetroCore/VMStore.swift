@@ -1,56 +1,105 @@
 import Darwin
 import Foundation
 import OSLog
+import Synchronization
 import Virtualization
 
-/// Exclusive advisory file lock (`flock`) protecting a VM across processes.
+/// Exclusive advisory file lock (`fcntl(F_SETLK)`) protecting a VM across
+/// processes, guarded by an in-process set so probing never opens/closes a
+/// `.lock` descriptor held by the current process.
 internal final class VMLock: @unchecked Sendable {
+  private static let heldPaths = Mutex(Set<String>())
+
   private var fd: Int32
+  private let key: String
 
   init(path: String) throws {
-    let opened = open(
-      path,
-      O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC,
-      S_IRUSR | S_IWUSR
-    )
-    try POSIXIO.check(opened >= 0, "open VM lock")
-    var ok = false
-    defer { if !ok { Darwin.close(opened) } }
-    try POSIXIO.check(fchmod(opened, S_IRUSR | S_IWUSR) == 0, "chmod lock 0600")
-    if flock(opened, LOCK_EX | LOCK_NB) != 0 {
-      if errno == EWOULDBLOCK || errno == EAGAIN {
+    let lockKey = Self.canonicalLockPath(path)
+    let opened: Int32 = try Self.heldPaths.withLock { paths in
+      guard !paths.contains(lockKey) else {
         throw VetroError.operation(
           "virtual machine is currently in use by another process"
         )
       }
-      try POSIXIO.check(false, "lock VM")
+      let fd = open(
+        path,
+        O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC,
+        S_IRUSR | S_IWUSR
+      )
+      try POSIXIO.check(fd >= 0, "open VM lock")
+      var ok = false
+      defer { if !ok { Darwin.close(fd) } }
+      try POSIXIO.check(fchmod(fd, S_IRUSR | S_IWUSR) == 0, "chmod lock 0600")
+      var fl = flock()
+      fl.l_type = Int16(F_WRLCK)
+      fl.l_whence = Int16(SEEK_SET)
+      if fcntl(fd, F_SETLK, &fl) != 0 {
+        if errno == EACCES || errno == EAGAIN {
+          throw VetroError.operation(
+            "virtual machine is currently in use by another process"
+          )
+        }
+        try POSIXIO.check(false, "lock VM")
+      }
+      ok = true
+      paths.insert(lockKey)
+      return fd
     }
-    ok = true
     self.fd = opened
+    self.key = lockKey
   }
 
   func release() {
-    guard fd >= 0 else { return }
-    _ = flock(fd, LOCK_UN)
-    Darwin.close(fd)
-    fd = -1
+    Self.heldPaths.withLock { paths in
+      guard fd >= 0 else { return }
+      var fl = flock()
+      fl.l_type = Int16(F_UNLCK)
+      fl.l_whence = Int16(SEEK_SET)
+      _ = fcntl(fd, F_SETLK, &fl)
+      Darwin.close(fd)
+      fd = -1
+      paths.remove(key)
+    }
   }
 
-  /// Non-blocking probe returning `true` iff another open file description
-  /// currently holds the exclusive lock for `vmDirectory`.
-  static func isLocked(for vmDirectory: URL) -> Bool {
+  /// Lock-free probe returning the PID currently holding `.lock` for
+  /// `vmDirectory`, or `nil` if unlocked.
+  static func holderPID(for vmDirectory: URL) -> pid_t? {
     let path = vmDirectory.appending(
       path: ".lock",
       directoryHint: .notDirectory
     ).path
-    let fd = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
-    guard fd >= 0 else { return false }
-    defer { Darwin.close(fd) }
-    if flock(fd, LOCK_EX | LOCK_NB) == 0 {
-      _ = flock(fd, LOCK_UN)
-      return false
+    let lockKey = canonicalLockPath(path)
+    return heldPaths.withLock { paths in
+      if paths.contains(lockKey) { return getpid() }
+      let fd = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+      guard fd >= 0 else { return nil }
+      defer { Darwin.close(fd) }
+      var fl = flock()
+      fl.l_type = Int16(F_WRLCK)
+      fl.l_whence = Int16(SEEK_SET)
+      guard fcntl(fd, F_GETLK, &fl) == 0 else { return nil }
+      guard fl.l_type != Int16(F_UNLCK), fl.l_pid > 0 else { return nil }
+      return fl.l_pid
     }
-    return errno == EWOULDBLOCK || errno == EAGAIN
+  }
+
+  /// Lock-free probe returning `true` iff any process currently holds the
+  /// exclusive lock for `vmDirectory`.
+  static func isLocked(for vmDirectory: URL) -> Bool {
+    holderPID(for: vmDirectory) != nil
+  }
+
+  private static func canonicalLockPath(_ path: String) -> String {
+    let url = URL(fileURLWithPath: path).standardizedFileURL
+    let dirPath = url.deletingLastPathComponent().path
+    if let resolvedDir = realpath(dirPath, nil) {
+      defer { free(resolvedDir) }
+      return URL(fileURLWithPath: String(cString: resolvedDir))
+        .appending(path: url.lastPathComponent, directoryHint: .notDirectory)
+        .path
+    }
+    return url.path
   }
 
   deinit { release() }
@@ -84,42 +133,20 @@ public final class VMStore: Sendable {
   public static var defaultBaseDirectory: URL {
     resolveBaseDirectory(
       environment: ProcessInfo.processInfo.environment,
-      executableURL: Bundle.main.executableURL ?? Bundle.main.bundleURL,
       homeDirectory: FileManager.default.homeDirectoryForCurrentUser
     )
   }
 
   /// Resolves the Vetro data directory:
   /// 1. `VETRO_DATA_DIR` environment override.
-  /// 2. `<repo>/.vetro` when running from `<repo>/build/...` or
-  ///    `<repo>/.build/...` inside a Swift package checkout (`Package.swift`).
-  /// 3. `~/.vetro` for installed `Vetro.app` and `vetro` CLI binaries.
+  /// 2. `~/.vetro` by default.
   internal static func resolveBaseDirectory(
     environment: [String: String],
-    executableURL: URL?,
-    homeDirectory: URL,
-    isProjectRoot: (URL) -> Bool = VMStore.isProjectRoot
+    homeDirectory: URL
   ) -> URL {
     if let dir = environment["VETRO_DATA_DIR"], !dir.isEmpty {
       return URL(fileURLWithPath: dir, isDirectory: true)
     }
-
-    if let exec = executableURL?.resolvingSymlinksInPath() {
-      var cursor = exec.deletingLastPathComponent()
-      while cursor.path != "/" {
-        let name = cursor.lastPathComponent
-        if name == "build" || name == ".build" {
-          let repo = cursor.deletingLastPathComponent()
-          if isProjectRoot(repo) {
-            return repo.appending(path: ".vetro", directoryHint: .isDirectory)
-          }
-        }
-        let parent = cursor.deletingLastPathComponent()
-        if parent == cursor { break }
-        cursor = parent
-      }
-    }
-
     return homeDirectory.appending(path: ".vetro", directoryHint: .isDirectory)
   }
 
@@ -212,31 +239,18 @@ public final class VMStore: Sendable {
     FileManager.default.fileExists(atPath: vmDirectory(for: id).path)
   }
 
-  /// Returns `true` if another process currently holds this VM's `.lock`.
+  /// Returns the PID currently holding this VM's `.lock`, or `nil` if unlocked.
+  public func holderPID(id: UUID) -> pid_t? {
+    VMLock.holderPID(for: vmDirectory(for: id))
+  }
+
+  /// Returns `true` if any process currently holds this VM's `.lock`.
   public func isLocked(id: UUID) -> Bool {
     VMLock.isLocked(for: vmDirectory(for: id))
   }
 
   internal func acquireLock(for id: UUID) throws -> VMLock {
     try VMLock(path: lockURL(for: id).path)
-  }
-
-  /// Auto-ejects a saved ISO if its file no longer exists on disk.
-  @discardableResult
-  public func ejectMissingISOIfNeeded(_ config: inout VMConfig) -> Bool {
-    guard let isoPath = config.isoPath,
-      !FileManager.default.fileExists(atPath: isoPath)
-    else { return false }
-    let name = URL(fileURLWithPath: isoPath).lastPathComponent
-    let vmName = config.name
-    Self.logger.notice(
-      "Auto-ejected missing ISO '\(name, privacy: .public)' for '\(vmName, privacy: .public)'"
-    )
-    config.isoPath = nil
-    if vmDirectoryExists(for: config.id) {
-      try? save(config)
-    }
-    return true
   }
 
   /// Creates a new VM directory (0700), sparse disk image, and atomic config.
@@ -255,7 +269,11 @@ public final class VMStore: Sendable {
       ?? VZGenericMachineIdentifier().dataRepresentation
     config.macAddress =
       config.macAddress ?? VZMACAddress.randomLocallyAdministered().string
-    try SecurityValidator.validateConfig(config, validateISO: true)
+    try SecurityValidator.validateConfig(
+      config,
+      validateISO: true,
+      validateSharedFolders: true
+    )
 
     let dir = vmDirectory(for: config.id)
     let fm = FileManager.default
@@ -293,26 +311,34 @@ public final class VMStore: Sendable {
     try atomicWritePrivate(data, to: configURL(for: config.id))
   }
 
-  /// Loads a single VM configuration by UUID.
+  /// Loads a single VM configuration by UUID without mutating disk state.
   public func load(id: UUID) throws -> VMConfig {
     let target = configURL(for: id)
     var st = stat()
     guard lstat(target.path, &st) == 0 else {
       throw VetroError.operation("Virtual machine not found: \(id)")
     }
-    var config = try wrap("load config for \(id)") {
+    let config = try wrap("load config for \(id)") {
       let data = try POSIXIO.readRegularFile(
         at: target.path,
         maxBytes: Self.maxConfigBytes
       )
       return try Self.makeDecoder().decode(VMConfig.self, from: data)
     }
-    ejectMissingISOIfNeeded(&config)
+    guard config.id == id else {
+      throw VetroError.operation(
+        "VM config ID \(config.id.uuidString) does not match directory "
+          + "\(id.uuidString)"
+      )
+    }
     return config
   }
 
-  /// Loads all stored VM configurations sorted by creation time.
-  public func loadAll() throws -> [VMConfig] {
+  /// Loads all stored VM configurations sorted by creation time, returning
+  /// diagnostic warnings for any corrupt or unreadable VM directories.
+  public func loadAllWithDiagnostics() throws -> (
+    configs: [VMConfig], warnings: [String]
+  ) {
     try ensureDirectories()
     let entries = try wrap("list VMs directory") {
       try FileManager.default.contentsOfDirectory(
@@ -321,9 +347,27 @@ public final class VMStore: Sendable {
         options: [.skipsHiddenFiles]
       )
     }
-    return entries.compactMap {
-      UUID(uuidString: $0.lastPathComponent).flatMap { try? load(id: $0) }
-    }.sorted { $0.createdAt < $1.createdAt }
+    var configs: [VMConfig] = []
+    var warnings: [String] = []
+    for entry in entries {
+      guard let id = UUID(uuidString: entry.lastPathComponent) else { continue }
+      do {
+        configs.append(try load(id: id))
+      } catch {
+        let msg =
+          "Skipped unreadable VM \(id.uuidString): "
+          + error.localizedDescription
+        Self.logger.error("\(msg, privacy: .public)")
+        warnings.append(msg)
+      }
+    }
+    configs.sort { $0.createdAt < $1.createdAt }
+    return (configs, warnings)
+  }
+
+  /// Loads all stored VM configurations sorted by creation time.
+  public func loadAll() throws -> [VMConfig] {
+    try loadAllWithDiagnostics().configs
   }
 
   /// Permanently removes a VM directory and all its disk/NVRAM files.
@@ -341,12 +385,6 @@ public final class VMStore: Sendable {
 
   private func vmFile(_ id: UUID, _ name: String) -> URL {
     vmDirectory(for: id).appending(path: name, directoryHint: .notDirectory)
-  }
-
-  private static func isProjectRoot(_ url: URL) -> Bool {
-    FileManager.default.fileExists(
-      atPath: url.appending(path: "Package.swift").path
-    )
   }
 
   private func truncSec(_ d: Date) -> Date {

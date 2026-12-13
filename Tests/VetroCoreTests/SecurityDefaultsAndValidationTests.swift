@@ -20,25 +20,24 @@ struct SecurityDefaultsAndValidationTests {
     let fakeHome = "/Users/example"
     let homeISO = "\(fakeHome)/.vetro/isos/ubuntu-arm64.iso"
     let homeVMDisk = "\(fakeHome)/.vetro/vms/\(UUID().uuidString)/disk.img"
-    let homeSSHISO = "\(fakeHome)/.ssh/fake.iso"
 
-    // Installed users' ~/.vetro/isos/ must be allowed for ISOs.
-    try SecurityValidator.enforceISOPathDenylist(homeISO, home: fakeHome)
-    // Actual NSHomeDirectory()/.vetro/isos/ must also pass denylist.
+    // ~/.vetro/isos/ and external drives stay allowed for ISOs.
+    try SecurityValidator.enforceISOPathDenylist(homeISO)
     let realHomeISO = (NSHomeDirectory() as NSString).appendingPathComponent(
       ".vetro/isos/ubuntu-arm64.iso"
     )
     try SecurityValidator.enforceISOPathDenylist(realHomeISO)
+    try SecurityValidator.enforceISOPathDenylist(
+      "/Volumes/ExternalSSD/ubuntu-arm64.iso"
+    )
 
-    // ~/.vetro/vms/ and ~/.ssh/ remain blocked for ISOs.
+    // Another VM's disk under .vetro/vms/ remains blocked as an ISO.
     #expect(throws: VetroError.self) {
-      try SecurityValidator.enforceISOPathDenylist(homeVMDisk, home: fakeHome)
-    }
-    #expect(throws: VetroError.self) {
-      try SecurityValidator.enforceISOPathDenylist(homeSSHISO, home: fakeHome)
+      try SecurityValidator.enforceISOPathDenylist(homeVMDisk)
     }
 
-    // ~/.vetro and ~/.vetro/isos remain blocked for VirtioFS shared folders.
+    // ~/.vetro, ~/.vetro/isos, and bare /Volumes remain blocked for VirtioFS
+    // shared folders, while external drives under /Volumes/<drive>/... work.
     #expect(throws: VetroError.self) {
       try SecurityValidator.enforcePathDenylist(
         "\(fakeHome)/.vetro", home: fakeHome)
@@ -47,20 +46,10 @@ struct SecurityDefaultsAndValidationTests {
       try SecurityValidator.enforcePathDenylist(
         "\(fakeHome)/.vetro/isos", home: fakeHome)
     }
-
-    // External drives under /Volumes/<drive>/... are allowed for ISOs and
-    // shared folders while bare /Volumes itself remains blocked.
-    try SecurityValidator.enforceISOPathDenylist(
-      "/Volumes/ExternalSSD/ubuntu-arm64.iso",
-      home: fakeHome
-    )
     try SecurityValidator.enforcePathDenylist(
       "/Volumes/ExternalSSD/Projects",
       home: fakeHome
     )
-    #expect(throws: VetroError.self) {
-      try SecurityValidator.enforceISOPathDenylist("/Volumes", home: fakeHome)
-    }
     #expect(throws: VetroError.self) {
       try SecurityValidator.enforcePathDenylist("/Volumes", home: fakeHome)
     }

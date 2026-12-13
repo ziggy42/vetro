@@ -105,8 +105,6 @@ public final class VMRuntime: NSObject, Identifiable {
       throw error
     }
 
-    var bootConfig = config
-    if store.ejectMissingISOIfNeeded(&bootConfig) { config = bootConfig }
     lastError = nil
     ipAddress = nil
     isLockedExternally = false
@@ -198,6 +196,12 @@ public final class VMRuntime: NSObject, Identifiable {
     }
   }
 
+  /// Sends a graceful ACPI shutdown request, resuming first if paused.
+  public func stopGracefully() async throws {
+    if state == .paused { try await resume() }
+    try requestStop()
+  }
+
   /// Immediately powers off the virtual machine.
   public func forceStop() async throws {
     clearShutdownRequested()
@@ -268,7 +272,18 @@ public final class VMRuntime: NSObject, Identifiable {
     try store.ensureUniqueName(normalized.name, excluding: id)
     normalized.emoji = try SecurityValidator.validateEmoji(updated.emoji)
     let isoChanged = normalized.isoPath != config.isoPath
-    try SecurityValidator.validateConfig(normalized, validateISO: isoChanged)
+    try SecurityValidator.validateConfig(
+      normalized,
+      validateISO: isoChanged,
+      validateSharedFolders: false
+    )
+    let existingFolderPaths = Set(
+      config.security.sharedFolders.map(\.hostPath)
+    )
+    for folder in normalized.security.sharedFolders
+    where !existingFolderPaths.contains(folder.hostPath) {
+      _ = try SecurityValidator.validateSharedFolderPath(folder.hostPath)
+    }
 
     let hardwareChanged =
       normalized.cpuCount != config.cpuCount
@@ -325,6 +340,19 @@ public final class VMRuntime: NSObject, Identifiable {
 
   public func diskUsageBytes() -> (logical: Int64, allocated: Int64)? {
     DiskImage.usageBytes(at: store.diskURL(for: id))
+  }
+
+  internal func syncConfigFromDisk(_ updated: VMConfig) {
+    if state.isActive {
+      config.name = updated.name
+      config.emoji = updated.emoji
+    } else {
+      config = updated
+    }
+  }
+
+  internal func setStateForTesting(_ newState: VMState) {
+    state = newState
   }
 
   // MARK: - Private helpers
@@ -480,10 +508,9 @@ extension VMRuntime: VZVirtualMachineDelegate {
 public final class VMManager {
   public let store: VMStore
   public private(set) var vms: [VMRuntime] = []
-  public private(set) var sleepPausedVMIDs: Set<UUID> = []
   public var lastError: String?
 
-  private var sleepTask: Task<Void, Never>?
+  @ObservationIgnored private var reportedReloadWarnings: Set<String> = []
 
   public let hostResources: HostResources = HostResources.current()
 
@@ -495,8 +522,28 @@ public final class VMManager {
   public func reload() {
     do {
       let existing = Dictionary(uniqueKeysWithValues: vms.map { ($0.id, $0) })
-      vms = try store.loadAll().map {
-        existing[$0.id] ?? VMRuntime(config: $0, store: store)
+      let (configs, warnings) = try store.loadAllWithDiagnostics()
+      var loadedIDs: Set<UUID> = []
+      var next: [VMRuntime] = configs.map { cfg in
+        loadedIDs.insert(cfg.id)
+        if let current = existing[cfg.id] {
+          current.syncConfigFromDisk(cfg)
+          return current
+        }
+        return VMRuntime(config: cfg, store: store)
+      }
+      for runtime in vms
+      where runtime.state.isActive && !loadedIDs.contains(runtime.id) {
+        next.append(runtime)
+      }
+      vms = next
+      let currentWarnings = Set(warnings)
+      reportedReloadWarnings.formIntersection(currentWarnings)
+      let newWarnings = warnings.filter {
+        reportedReloadWarnings.insert($0).inserted
+      }
+      if !newWarnings.isEmpty {
+        lastError = newWarnings.joined(separator: "\n")
       }
       refreshExternalStates()
     } catch {
@@ -529,7 +576,6 @@ public final class VMManager {
       try await runtime.forceStop()
     }
     try store.delete(id: id)
-    sleepPausedVMIDs.remove(id)
     vms.removeAll { $0.id == id }
   }
 
@@ -549,52 +595,6 @@ public final class VMManager {
     )
     for runtime in vms where runtime.state.isActive {
       try? await runtime.forceStop()
-    }
-  }
-
-  @discardableResult
-  public func handleHostWillSleep() -> Task<Void, Never> {
-    enqueueSleepOp { await self.pauseRunningForSleep() }
-  }
-
-  @discardableResult
-  public func handleHostDidWake() -> Task<Void, Never> {
-    enqueueSleepOp { await self.resumeSleepPausedVMs() }
-  }
-
-  @discardableResult
-  private func enqueueSleepOp(
-    _ op: @escaping @MainActor () async -> Void
-  ) -> Task<Void, Never> {
-    let previous = sleepTask
-    let task = Task { @MainActor in
-      await previous?.value
-      await op()
-    }
-    sleepTask = task
-    return task
-  }
-
-  private func pauseRunningForSleep() async {
-    let runningIDs = vms.filter { $0.state == .running }.map(\.id)
-    for id in runningIDs {
-      guard let runtime = vm(for: id), runtime.state == .running else {
-        continue
-      }
-      if (try? await runtime.pause()) != nil {
-        sleepPausedVMIDs.insert(id)
-      }
-    }
-  }
-
-  private func resumeSleepPausedVMs() async {
-    let toResume = sleepPausedVMIDs
-    sleepPausedVMIDs.removeAll()
-    for id in toResume {
-      guard let runtime = vm(for: id), runtime.state == .paused else {
-        continue
-      }
-      try? await runtime.resume()
     }
   }
 }

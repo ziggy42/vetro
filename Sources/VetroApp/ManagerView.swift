@@ -31,7 +31,7 @@ private struct NewMachineToolbarButton: View {
   }
 }
 
-/// Sculpted 22×22 pt monochrome Optical Glass keycap for the empty-state hint.
+/// 22×22 pt keycap badge for the empty-state keyboard shortcut hint.
 private struct OpticalKeycap: View {
   let symbol: String
   @Environment(\.colorScheme) private var colorScheme
@@ -126,9 +126,8 @@ private struct EmptyManagerStageView: View {
   }
 }
 
-/// Optical Glass VM Manager window (`480 × 380 pt` default, freely resizable).
-/// Shows a seamless Sliding Panes hero when empty and borderless inset-hover
-/// rows inside a centered `maxWidth: 640 pt` readable column when populated.
+/// Main VM Manager window (`480 × 380 pt` default, resizable). Shows an empty
+/// state when no VMs exist and a centered `maxWidth: 640 pt` list otherwise.
 struct ManagerView: View {
   let manager: VMManager
   @Binding var selectedVMID: UUID?

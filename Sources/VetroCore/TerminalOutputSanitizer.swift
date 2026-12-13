@@ -18,8 +18,9 @@ public struct TerminalOutputSanitizer: Sendable {
   private enum State: Sendable {
     case normal
     case escape
+    case utf8C2
     case csi([UInt8])
-    case skipString(sawEsc: Bool, skipped: Int)
+    case skipString(sawEsc: Bool, sawC2: Bool, skipped: Int)
   }
 
   public let stripDeviceQueries: Bool
@@ -37,9 +38,10 @@ public struct TerminalOutputSanitizer: Sendable {
       switch state {
       case .normal: handleNormal(byte, into: &out)
       case .escape: handleEscape(byte, into: &out)
+      case .utf8C2: handleUTF8C2(byte, into: &out)
       case .csi(var buf): handleCSI(byte, buffer: &buf, into: &out)
-      case .skipString(let sawEsc, let skipped):
-        handleSkipString(byte, sawEsc: sawEsc, skipped: skipped)
+      case .skipString(let sawEsc, let sawC2, let skipped):
+        handleSkipString(byte, sawEsc: sawEsc, sawC2: sawC2, skipped: skipped)
       }
     }
     return out
@@ -64,7 +66,11 @@ public struct TerminalOutputSanitizer: Sendable {
       state = .escape
     case 0x05, 0x9C:  // ENQ, stray C1 ST
       break
-    case 0xC2...0xDF:
+    case 0xC2:
+      // Hold 0xC2 until the continuation byte arrives so UTF-8 2-byte C1
+      // controls (0xC2 0x80..0x9F) cannot bypass 8-bit C1 filtering.
+      state = .utf8C2
+    case 0xC3...0xDF:
       utf8Remaining = 1
       out.append(byte)
     case 0xE0...0xEF:
@@ -76,9 +82,27 @@ public struct TerminalOutputSanitizer: Sendable {
     case 0x9B:
       state = .csi([])
     case let b where Self.isC1StringIntroducer(b):
-      state = .skipString(sawEsc: false, skipped: 0)
+      state = .skipString(sawEsc: false, sawC2: false, skipped: 0)
     default:
       out.append(byte)
+    }
+  }
+
+  private mutating func handleUTF8C2(_ byte: UInt8, into out: inout [UInt8]) {
+    switch byte {
+    case 0x9B:
+      state = .csi([])
+    case let b where Self.isC1StringIntroducer(b):
+      state = .skipString(sawEsc: false, sawC2: false, skipped: 0)
+    case 0x80...0x9F:
+      state = .normal
+    case 0xA0...0xBF:
+      state = .normal
+      out.append(0xC2)
+      out.append(byte)
+    default:
+      state = .normal
+      handleNormal(byte, into: &out)
     }
   }
 
@@ -87,7 +111,9 @@ public struct TerminalOutputSanitizer: Sendable {
     case 0x5B, 0x9B:
       state = .csi([])
     case 0x5D, 0x50, 0x5F, 0x5E, 0x58, 0x90, 0x98, 0x9D, 0x9E, 0x9F:
-      state = .skipString(sawEsc: false, skipped: 0)
+      state = .skipString(sawEsc: false, sawC2: false, skipped: 0)
+    case 0xC2:
+      state = .utf8C2
     case 0x9C, 0x5A, 0x05:  // C1 ST, DECID (`ESC Z`), ENQ
       state = .normal
     case 0x1B:
@@ -127,10 +153,12 @@ public struct TerminalOutputSanitizer: Sendable {
       out.append(byte)
     case 0x1B:
       state = .escape
+    case 0xC2:
+      state = .utf8C2
     case 0x9B:
       state = .csi([])
     case let b where Self.isC1StringIntroducer(b):
-      state = .skipString(sawEsc: false, skipped: 0)
+      state = .skipString(sawEsc: false, sawC2: false, skipped: 0)
     default:
       state = .normal
     }
@@ -139,14 +167,21 @@ public struct TerminalOutputSanitizer: Sendable {
   private mutating func handleSkipString(
     _ byte: UInt8,
     sawEsc: Bool,
+    sawC2: Bool,
     skipped: Int
   ) {
     let terminated =
-      (sawEsc && byte == 0x5C) || byte == 0x07 || byte == 0x9C || byte == 0x18
-      || byte == 0x1A || skipped >= Self.maxSkippedStringBytes
+      (sawEsc && byte == 0x5C) || (sawC2 && byte == 0x9C) || byte == 0x07
+      || byte == 0x9C || byte == 0x18 || byte == 0x1A
+      || skipped >= Self.maxSkippedStringBytes
     state =
       terminated
-      ? .normal : .skipString(sawEsc: byte == 0x1B, skipped: skipped + 1)
+      ? .normal
+      : .skipString(
+        sawEsc: byte == 0x1B,
+        sawC2: byte == 0xC2,
+        skipped: skipped + 1
+      )
   }
 }
 

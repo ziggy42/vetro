@@ -47,9 +47,8 @@ struct VMQuickActionsMenuContent: View {
   }
 }
 
-/// Borderless inset-hover VM list row (`64 pt` height, `12 pt` rounded hover /
-/// active pill) with a laser-aligned `38 × 38 pt` Optical Glass squircle and
-/// an App-Store-style tinted-to-solid hover CTA rail.
+/// VM list row (`64 pt` height, `12 pt` rounded hover/active highlight) with
+/// a `38 × 38 pt` icon badge and trailing Start/Open action button.
 struct VMRowView: View {
   let vm: VMRuntime
   var isSelected: Bool = false
@@ -159,7 +158,7 @@ struct VMRowView: View {
     }
   }
 
-  /// Laser-aligned 38×38 pt Optical Glass squircle used on every row state.
+  /// 38×38 pt rounded icon badge shown on every row.
   private var squircleBadge: some View {
     let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
     let surface = isDark ? VetroTheme.rgb(0.133, 0.149, 0.188) : Color.white

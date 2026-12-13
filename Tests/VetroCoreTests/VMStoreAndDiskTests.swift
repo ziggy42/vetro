@@ -17,63 +17,26 @@ struct VMStoreAndDiskTests {
     #expect(!defaultDir.path.contains("Library/Application Support"))
 
     let home = URL(fileURLWithPath: "/Users/example", isDirectory: true)
-    let repoRoot = URL(fileURLWithPath: "/tmp/vetro-repo", isDirectory: true)
-    let isRepo: (URL) -> Bool = {
-      $0.standardizedFileURL.path == repoRoot.standardizedFileURL.path
-        || $0.standardizedFileURL.path == "/private/tmp/vetro-repo"
-    }
 
     // 1. VETRO_DATA_DIR always wins.
     let envResolved = VMStore.resolveBaseDirectory(
       environment: ["VETRO_DATA_DIR": "/tmp/custom-vetro"],
-      executableURL: URL(
-        fileURLWithPath: "/Applications/Vetro.app/Contents/MacOS/Vetro"
-      ),
-      homeDirectory: home,
-      isProjectRoot: isRepo
+      homeDirectory: home
     )
     #expect(envResolved.path == "/tmp/custom-vetro")
 
-    // 2. Dev checkouts under <repo>/build/... or <repo>/.build/... use
-    //    <repo>/.vetro (both GUI bundle and CLI binaries).
-    let devBinaries = [
-      repoRoot.appendingPathComponent("build/Vetro.app/Contents/MacOS/Vetro"),
-      repoRoot.appendingPathComponent("build/Vetro.app/Contents/Helpers/vetro"),
-      repoRoot.appendingPathComponent("build/vetro"),
-      repoRoot.appendingPathComponent(".build/arm64-apple-macosx/debug/vetro"),
-    ]
-    for bin in devBinaries {
-      let resolved = VMStore.resolveBaseDirectory(
-        environment: [:],
-        executableURL: bin,
-        homeDirectory: home,
-        isProjectRoot: isRepo
-      )
-      #expect(resolved.lastPathComponent == ".vetro")
-      #expect(
-        resolved.deletingLastPathComponent().lastPathComponent == "vetro-repo")
-    }
+    // 2. Otherwise always defaults to ~/.vetro.
+    let defaultResolved = VMStore.resolveBaseDirectory(
+      environment: [:],
+      homeDirectory: home
+    )
+    #expect(defaultResolved.path == "/Users/example/.vetro")
 
-    // 3. Installed GUI, installed CLI, DMG/translocated launches, and non-repo
-    //    directories all share ~/.vetro (never /Applications/.vetro or cwd).
-    let installedBinaries = [
-      URL(fileURLWithPath: "/Applications/Vetro.app/Contents/MacOS/Vetro"),
-      URL(fileURLWithPath: "/Applications/Vetro.app/Contents/Helpers/vetro"),
-      URL(fileURLWithPath: "/usr/local/bin/vetro"),
-      URL(
-        fileURLWithPath: "/Volumes/Vetro 0.0.1/Vetro.app/Contents/MacOS/Vetro"),
-      URL(fileURLWithPath: "/tmp/not-a-repo/build/vetro"),
-    ]
-    for bin in installedBinaries {
-      let resolved = VMStore.resolveBaseDirectory(
-        environment: [:],
-        executableURL: bin,
-        homeDirectory: home,
-        isProjectRoot: isRepo
-      )
-      #expect(resolved.path == "/Users/example/.vetro")
-      #expect(!resolved.path.hasPrefix("/Applications"))
-    }
+    let emptyEnvResolved = VMStore.resolveBaseDirectory(
+      environment: ["VETRO_DATA_DIR": ""],
+      homeDirectory: home
+    )
+    #expect(emptyEnvResolved.path == "/Users/example/.vetro")
   }
 
   @Test func storeCreatesPrivateDirectories0700AndFiles0600() throws {
@@ -210,7 +173,7 @@ struct VMStoreAndDiskTests {
     #expect(decoded.displayWidth == 1_280)
   }
 
-  @Test func deletedISOAutoEjectsOnLoadAndNeverBricksConfig() throws {
+  @Test func loadPreservesMissingISOAndNeverMutatesDisk() throws {
     let (tempDir, store) = makeTempStore()
     defer { try? FileManager.default.removeItem(at: tempDir) }
 
@@ -223,24 +186,51 @@ struct VMStoreAndDiskTests {
     )
     #expect(created.isoPath == isoURL.path)
 
-    // Delete the ISO after installation.
+    let beforeBytes = try Data(contentsOf: store.configURL(for: created.id))
+    // Remove the ISO (e.g. external drive unmounted).
     try FileManager.default.removeItem(at: isoURL)
 
-    // Existing config remains valid for settings edits (e.g. clipboard toggle).
+    // Existing config remains valid for non-ISO settings edits.
     var edited = created
     edited.security.clipboardSharing = true
     try SecurityValidator.validateConfig(edited)
 
-    // Loading from store cleanly auto-ejects the missing ISO and persists it.
+    // Loading from store is strictly read-only and preserves `isoPath`.
     let reloaded = try store.load(id: created.id)
-    #expect(reloaded.isoPath == nil)
-    let secondLoad = try store.load(id: created.id)
-    #expect(secondLoad.isoPath == nil)
+    #expect(reloaded.isoPath == isoURL.path)
+    let afterBytes = try Data(contentsOf: store.configURL(for: created.id))
+    #expect(afterBytes == beforeBytes)
+    #expect(VMInfo(config: reloaded, state: .stopped).isoMissing)
   }
 
   @Test
   @MainActor
-  func vmFlockPreventsConcurrentLockDeleteAndResize() throws {
+  func loadAllWithDiagnosticsSurfacesCorruptConfigs() throws {
+    let (tempDir, store) = makeTempStore()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let healthy = try store.create(VMConfig.makeDefault(name: "Healthy VM"))
+    let corruptID = UUID()
+    let corruptDir = store.vmDirectory(for: corruptID)
+    try FileManager.default.createDirectory(
+      at: corruptDir,
+      withIntermediateDirectories: true
+    )
+    try Data("{not valid json".utf8).write(to: store.configURL(for: corruptID))
+
+    let (configs, warnings) = try store.loadAllWithDiagnostics()
+    #expect(configs.map(\.id) == [healthy.id])
+    #expect(warnings.count == 1)
+    #expect(warnings[0].contains(corruptID.uuidString))
+
+    let manager = VMManager(store: store)
+    #expect(manager.vms.map(\.id) == [healthy.id])
+    #expect(manager.lastError?.contains(corruptID.uuidString) == true)
+  }
+
+  @Test
+  @MainActor
+  func vmLockEnforcesExclusivityAndReportsHolderPID() throws {
     let (tempDir, store) = makeTempStore()
     defer { try? FileManager.default.removeItem(at: tempDir) }
 
@@ -251,25 +241,28 @@ struct VMStoreAndDiskTests {
     let manager = VMManager(store: store)
     let runtime = try #require(manager.vm(for: created.id))
     #expect(!store.isLocked(id: created.id))
+    #expect(store.holderPID(id: created.id) == nil)
     #expect(!runtime.isLockedExternally)
     #expect(!runtime.isBusy)
 
     let lock = try store.acquireLock(for: created.id)
     defer { lock.release() }
 
-    // Lock file must have strict 0600 permissions and probe as locked.
+    // Lock file must have strict 0600 permissions and probe as locked without
+    // dropping the in-process fcntl lock.
     let attrs = try FileManager.default.attributesOfItem(
       atPath: store.lockURL(for: created.id).path
     )
     #expect((attrs[.posixPermissions] as? NSNumber)?.intValue == 0o600)
     #expect(store.isLocked(id: created.id))
+    #expect(store.holderPID(id: created.id) == getpid())
     manager.refreshExternalStates()
     #expect(runtime.isLockedExternally)
     #expect(runtime.isBusy)
     #expect(runtime.makeInfo().runningExternally)
 
     // Hardware edits, second acquire, delete, and disk resize all fail while
-    // locked externally.
+    // locked.
     var modified = runtime.config
     modified.cpuCount = max(1, modified.cpuCount == 1 ? 2 : 1)
     #expect(throws: VetroError.self) {
@@ -288,12 +281,48 @@ struct VMStoreAndDiskTests {
       )
     }
 
-    // Releasing the lock clears external state and allows resize and delete.
+    // Releasing the lock clears state and allows cross-process verification,
+    // resize, and delete.
     lock.release()
     #expect(!store.isLocked(id: created.id))
+    #expect(store.holderPID(id: created.id) == nil)
     manager.refreshExternalStates()
     #expect(!runtime.isLockedExternally)
     #expect(!runtime.isBusy)
+
+    // Cross-process fcntl(F_SETLK) lock must report the child's exact PID.
+    let lockPath = store.lockURL(for: created.id).path
+    let readyPipe = Pipe()
+    let proc = Process()
+    proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+    proc.arguments = [
+      "-c",
+      """
+      import fcntl, os, struct, sys, time
+      fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600)
+      fcntl.fcntl(fd, 8, struct.pack("qqihh", 0, 0, 0, 3, os.SEEK_SET))
+      os.write(1, b"R")
+      time.sleep(10)
+      """,
+      lockPath,
+    ]
+    proc.standardOutput = readyPipe
+    try proc.run()
+    defer {
+      if proc.isRunning { proc.terminate() }
+      proc.waitUntilExit()
+    }
+    let readyByte = readyPipe.fileHandleForReading.readData(ofLength: 1)
+    #expect(readyByte == Data("R".utf8))
+    #expect(store.isLocked(id: created.id))
+    #expect(store.holderPID(id: created.id) == proc.processIdentifier)
+    #expect(throws: VetroError.self) {
+      _ = try store.acquireLock(for: created.id)
+    }
+    proc.terminate()
+    proc.waitUntilExit()
+
+    #expect(store.holderPID(id: created.id) == nil)
     try DiskImage.resize(at: store.diskURL(for: created.id), newSizeGiB: 12)
     try store.delete(id: created.id)
   }
@@ -348,5 +377,113 @@ struct VMStoreAndDiskTests {
 
     try FileManager.default.removeItem(at: isoURL)
     #expect(VMInfo(config: cfg, state: .stopped).isoMissing)
+  }
+
+  @Test func loadRejectsConfigWithMismatchedDirectoryUUID() throws {
+    let (tempDir, store) = makeTempStore()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let orig = try store.create(VMConfig.makeDefault(name: "Original"))
+    let copiedID = UUID()
+    let copiedDir = store.vmDirectory(for: copiedID)
+    try FileManager.default.createDirectory(
+      at: copiedDir,
+      withIntermediateDirectories: true
+    )
+    let raw = try Data(contentsOf: store.configURL(for: orig.id))
+    try raw.write(to: store.configURL(for: copiedID))
+
+    #expect(throws: VetroError.self) {
+      _ = try store.load(id: copiedID)
+    }
+
+    let (configs, warnings) = try store.loadAllWithDiagnostics()
+    #expect(configs.map(\.id) == [orig.id])
+    #expect(warnings.count == 1)
+    #expect(warnings[0].contains(copiedID.uuidString))
+  }
+
+  @Test
+  @MainActor
+  func reloadPreservesActiveVMAndDeduplicatesCorruptWarnings() throws {
+    let (tempDir, store) = makeTempStore()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let cfg = try store.create(VMConfig.makeDefault(name: "Active VM"))
+    let manager = VMManager(store: store)
+    let runtime = try #require(manager.vm(for: cfg.id))
+    runtime.setStateForTesting(.running)
+
+    // Corrupt the running VM's config.json on disk.
+    try Data("{corrupt".utf8).write(to: store.configURL(for: cfg.id))
+
+    manager.reload()
+    // Active VM stays tracked and warning is reported once.
+    #expect(manager.vms.map(\.id) == [cfg.id])
+    #expect(manager.lastError?.contains(cfg.id.uuidString) == true)
+
+    // Subsequent reload with the same corrupt file does not re-alert.
+    manager.lastError = nil
+    manager.reload()
+    #expect(manager.vms.map(\.id) == [cfg.id])
+    #expect(manager.lastError == nil)
+  }
+
+  @Test
+  @MainActor
+  func deletedSharedFolderDoesNotBlockSaveEjectOrUnrelatedEdits() async throws {
+    let (tempDir, store) = makeTempStore()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let shareDir = tempDir.appendingPathComponent("shared-work")
+    let isoURL = tempDir.appendingPathComponent("install.iso")
+    try FileManager.default.createDirectory(
+      at: shareDir,
+      withIntermediateDirectories: true
+    )
+    try Data(repeating: 0, count: 64).write(to: isoURL)
+
+    var cfg = VMConfig.makeDefault(name: "Folder VM", isoPath: isoURL.path)
+    cfg.security.sharedFolders = [
+      SharedFolderConfig(hostPath: shareDir.path, mountTag: "work")
+    ]
+    let created = try store.create(cfg)
+    let runtime = VMRuntime(config: created, store: store)
+
+    // Remove the shared folder from disk.
+    try FileManager.default.removeItem(at: shareDir)
+
+    // Ejecting ISO, saving, and unrelated config edits must still succeed.
+    try await runtime.ejectISO()
+    #expect(runtime.config.isoPath == nil)
+
+    var renamed = runtime.config
+    renamed.name = "Renamed Folder VM"
+    renamed.security.clipboardSharing = true
+    try runtime.updateConfig(renamed)
+    #expect(runtime.config.name == "Renamed Folder VM")
+
+    // Adding a NEW non-existent folder still fails validation.
+    var badAdd = runtime.config
+    badAdd.security.sharedFolders.append(
+      SharedFolderConfig(
+        hostPath: tempDir.appendingPathComponent("never-existed").path,
+        mountTag: "missing"
+      )
+    )
+    #expect(throws: VetroError.self) {
+      try runtime.updateConfig(badAdd)
+    }
+
+    // Boot-time config builder fails loudly with an actionable error.
+    do {
+      _ = try VZConfigBuilder.buildUnvalidated(
+        for: runtime.config,
+        store: store
+      )
+      Issue.record("Expected missing shared folder to throw validation error")
+    } catch VetroError.validation(let message) {
+      #expect(message.contains("Shared folder not found"))
+    }
   }
 }

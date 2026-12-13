@@ -6,7 +6,7 @@ public enum VetroVersion: Sendable {
   public static let current = "0.0.1"
 
   public static var docsURL: String {
-    "https://github.com/ziggy42/vetro/tree/v\(current)/docs"
+    "https://github.com/ziggy42/vetro/blob/v\(current)/docs/README.md"
   }
 }
 
@@ -79,7 +79,7 @@ public struct HostResources: Sendable, Hashable {
   public let maxMemoryGiB: Int
   public let recommendedMemoryGiB: Int
 
-  public static func current() -> HostResources {
+  private static let cached: HostResources = {
     let info = ProcessInfo.processInfo
     let minCPU = max(1, VZVirtualMachineConfiguration.minimumAllowedCPUCount)
     let maxCPU = max(
@@ -114,7 +114,9 @@ public struct HostResources: Sendable, Hashable {
       maxMemoryGiB: maxMem,
       recommendedMemoryGiB: recMem
     )
-  }
+  }()
+
+  public static func current() -> HostResources { cached }
 }
 
 /// Persistent configuration for a single virtual machine.

@@ -61,141 +61,14 @@ public struct VMInfo: Codable, Sendable, Equatable {
   }
 }
 
-/// Parameters for creating a VM over IPC or the CLI.
-public struct CreateVMParams: Codable, Sendable, Equatable {
-  public let name: String
-  public let emoji: String?
-  public var isoPath: String
-  public let cpuCount: Int?
-  public let memoryGiB: Int?
-  public let diskSizeGiB: Int?
-  public let clipboardSharing: Bool?
-  public let networkMode: NetworkMode?
-
-  public init(
-    name: String,
-    emoji: String? = nil,
-    isoPath: String,
-    cpuCount: Int? = nil,
-    memoryGiB: Int? = nil,
-    diskSizeGiB: Int? = nil,
-    clipboardSharing: Bool? = nil,
-    networkMode: NetworkMode? = nil
-  ) {
-    self.name = name
-    self.emoji = emoji
-    self.isoPath = isoPath
-    self.cpuCount = cpuCount
-    self.memoryGiB = memoryGiB
-    self.diskSizeGiB = diskSizeGiB
-    self.clipboardSharing = clipboardSharing
-    self.networkMode = networkMode
-  }
-
-  public func makeConfig() throws -> VMConfig {
-    let iso = try SecurityValidator.validateISOPath(isoPath)
-    var cfg = VMConfig.makeDefault(
-      name: name,
-      emoji: emoji ?? "🐧",
-      isoPath: iso.path
-    )
-    if let cpuCount { cfg.cpuCount = cpuCount }
-    if let memoryGiB { cfg.memoryGiB = memoryGiB }
-    if let diskSizeGiB { cfg.diskSizeGiB = diskSizeGiB }
-    if let clipboardSharing { cfg.security.clipboardSharing = clipboardSharing }
-    if let networkMode { cfg.security.networkMode = networkMode }
-    try SecurityValidator.validateConfig(cfg)
-    return cfg
-  }
-}
-
-/// Parameters for updating an existing VM over IPC or the CLI (`vetro set`).
-public struct UpdateVMParams: Codable, Sendable, Equatable {
-  public var name: String?
-  public var emoji: String?
-  public var cpuCount: Int?
-  public var memoryGiB: Int?
-  public var diskSizeGiB: Int?
-  public var isoPath: String?
-  public var ejectISO: Bool
-  public var clipboardSharing: Bool?
-  public var networkMode: NetworkMode?
-  public var audioOutputEnabled: Bool?
-  public var microphoneEnabled: Bool?
-
-  public init(
-    name: String? = nil,
-    emoji: String? = nil,
-    cpuCount: Int? = nil,
-    memoryGiB: Int? = nil,
-    diskSizeGiB: Int? = nil,
-    isoPath: String? = nil,
-    ejectISO: Bool = false,
-    clipboardSharing: Bool? = nil,
-    networkMode: NetworkMode? = nil,
-    audioOutputEnabled: Bool? = nil,
-    microphoneEnabled: Bool? = nil
-  ) {
-    self.name = name
-    self.emoji = emoji
-    self.cpuCount = cpuCount
-    self.memoryGiB = memoryGiB
-    self.diskSizeGiB = diskSizeGiB
-    self.isoPath = isoPath
-    self.ejectISO = ejectISO
-    self.clipboardSharing = clipboardSharing
-    self.networkMode = networkMode
-    self.audioOutputEnabled = audioOutputEnabled
-    self.microphoneEnabled = microphoneEnabled
-  }
-
-  public var isEmpty: Bool {
-    name == nil && emoji == nil && cpuCount == nil && memoryGiB == nil
-      && diskSizeGiB == nil && isoPath == nil && !ejectISO
-      && clipboardSharing == nil && networkMode == nil
-      && audioOutputEnabled == nil && microphoneEnabled == nil
-  }
-
-  public var isEjectISOOnly: Bool {
-    ejectISO && name == nil && emoji == nil && cpuCount == nil
-      && memoryGiB == nil && diskSizeGiB == nil && isoPath == nil
-      && clipboardSharing == nil && networkMode == nil
-      && audioOutputEnabled == nil && microphoneEnabled == nil
-  }
-
-  public func apply(to base: VMConfig) throws -> VMConfig {
-    var cfg = base
-    if let name { cfg.name = name }
-    if let emoji { cfg.emoji = emoji }
-    if let cpuCount { cfg.cpuCount = cpuCount }
-    if let memoryGiB { cfg.memoryGiB = memoryGiB }
-    if let diskSizeGiB { cfg.diskSizeGiB = diskSizeGiB }
-    if ejectISO {
-      cfg.isoPath = nil
-    } else if let isoPath {
-      cfg.isoPath = try SecurityValidator.validateISOPath(isoPath).path
-    }
-    if let clipboardSharing { cfg.security.clipboardSharing = clipboardSharing }
-    if let networkMode { cfg.security.networkMode = networkMode }
-    if let audioOutputEnabled {
-      cfg.security.audioOutputEnabled = audioOutputEnabled
-    }
-    if let microphoneEnabled {
-      cfg.security.microphoneEnabled = microphoneEnabled
-    }
-    return cfg
-  }
-}
-
 /// Supported IPC commands between `vetro` CLI and `Vetro.app`.
 public enum IPCCommand: String, Codable, Sendable {
-  case list, info, create, update, start, pause, resume, stop, forceStop, delete
+  case list, info, start, pause, resume, stop, forceStop, ejectISO
   case attachConsole, refresh
 
   internal var isLifecycleMutation: Bool {
     switch self {
-    case .start, .pause, .resume, .stop, .forceStop, .delete, .create, .update:
-      true
+    case .start, .pause, .resume, .stop, .forceStop, .ejectISO: true
     case .list, .info, .attachConsole, .refresh: false
     }
   }
@@ -205,19 +78,10 @@ public enum IPCCommand: String, Codable, Sendable {
 public struct IPCRequest: Codable, Sendable, Equatable {
   public let command: IPCCommand
   public let identifier: String?
-  public let create: CreateVMParams?
-  public let update: UpdateVMParams?
 
-  public init(
-    command: IPCCommand,
-    identifier: String? = nil,
-    create: CreateVMParams? = nil,
-    update: UpdateVMParams? = nil
-  ) {
+  public init(command: IPCCommand, identifier: String? = nil) {
     self.command = command
     self.identifier = identifier
-    self.create = create
-    self.update = update
   }
 }
 
@@ -657,24 +521,9 @@ public final class IPCServer: @unchecked Sendable {
           await rt.refreshIPAddress()
         }
         return IPCResponse(ok: true, vm: rt.makeInfo())
-      case .create:
-        guard let params = request.create else {
-          return .failure("missing create parameters")
-        }
-        let rt = try manager.createVM(try params.makeConfig())
-        return okVM("Created \(rt.config.name)", rt)
-      case .update:
-        guard let params = request.update else {
-          return .failure("missing update parameters")
-        }
+      case .ejectISO:
         let rt = try resolve(request.identifier)
-        if params.isEjectISOOnly,
-          rt.state == .running || rt.state == .paused
-        {
-          try await rt.ejectISO()
-        } else {
-          try manager.updateVM(try params.apply(to: rt.config))
-        }
+        try await rt.ejectISO()
         return okVM("Updated \(rt.config.name)", rt)
       case .start, .pause, .resume, .stop, .forceStop:
         let rt = try resolve(request.identifier)
@@ -690,22 +539,17 @@ public final class IPCServer: @unchecked Sendable {
           try await rt.resume()
           prefix = "Resumed"
         case .stop:
-          try rt.requestStop()
+          try await rt.stopGracefully()
           prefix = "Sent shutdown signal to"
         default:
           try await rt.forceStop()
           prefix = "Stopped"
         }
         return okVM("\(prefix) \(rt.config.name)", rt)
-      case .delete:
-        let rt = try resolve(request.identifier)
-        let info = VMInfo(config: rt.config, state: .stopped)
-        try await manager.deleteVM(id: rt.id)
-        return IPCResponse(ok: true, message: "Deleted \(info.name)", vm: info)
       case .attachConsole:
         return .failure("attachConsole requires a streaming connection")
       case .refresh:
-        manager.refreshExternalStates()
+        manager.reload()
         return IPCResponse(ok: true, message: "Refreshed")
       }
     } catch {
@@ -736,13 +580,17 @@ enum IPCSocketIO {
     }
   }
 
+  static var maxUnixPathBytes: Int {
+    MemoryLayout.size(ofValue: sockaddr_un().sun_path) - 1
+  }
+
   static func makeUnixAddress(path: String) throws -> sockaddr_un {
     var addr = sockaddr_un()
     addr.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
     addr.sun_family = sa_family_t(AF_UNIX)
     let utf8 = Array(path.utf8)
-    let maxLen = MemoryLayout.size(ofValue: addr.sun_path) - 1
-    guard !utf8.isEmpty, !utf8.contains(0), utf8.count <= maxLen else {
+    guard !utf8.isEmpty, !utf8.contains(0), utf8.count <= maxUnixPathBytes
+    else {
       throw VetroError.ipcError("invalid socket path")
     }
     withUnsafeMutableBytes(of: &addr.sun_path) { raw in
@@ -798,14 +646,20 @@ enum IPCSocketIO {
     path: String,
     timeoutSeconds: Int
   ) throws -> Int32? {
+    let utf8 = path.utf8
+    guard !utf8.isEmpty, !utf8.contains(0), utf8.count <= maxUnixPathBytes
+    else {
+      return nil
+    }
     let fd = socket(AF_UNIX, SOCK_STREAM, 0)
     try check(fd >= 0, "create socket")
+    var keepFD = false
+    defer { if !keepFD { close(fd) } }
     configureSocket(fd: fd, timeoutSeconds: timeoutSeconds)
 
     let res = try withSockAddr(path: path) { Darwin.connect(fd, $0, $1) }
     guard res == 0 else {
       let err = errno
-      close(fd)
       if err == ENOENT || err == ECONNREFUSED || err == ENOTSOCK {
         return nil
       }
@@ -814,9 +668,9 @@ enum IPCSocketIO {
       )
     }
     guard verifySameUserPeer(fd: fd) else {
-      close(fd)
       throw VetroError.ipcError("server peer UID does not match current user")
     }
+    keepFD = true
     return fd
   }
 
@@ -866,20 +720,9 @@ enum IPCSocketIO {
 
     while true {
       if let deadline {
-        let rem = deadline - .now
-        guard rem > .zero else {
+        guard let ms = POSIXIO.remainingMilliseconds(until: deadline) else {
           throw VetroError.ipcError("timed out waiting for IPC message")
         }
-        let ms = Int32(
-          min(
-            Int64(Int32.max),
-            max(
-              1,
-              rem.components.seconds * 1_000
-                + rem.components.attoseconds / 1_000_000_000_000_000
-            )
-          )
-        )
         var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
         let ready = Darwin.poll(&pfd, 1, ms)
         if ready < 0 {

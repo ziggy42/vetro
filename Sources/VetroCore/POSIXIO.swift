@@ -14,6 +14,19 @@ public enum POSIXIO: Sendable {
     }
   }
 
+  /// Returns remaining poll milliseconds (`1...Int32.max`) until `deadline`,
+  /// or `nil` once the deadline has elapsed.
+  static func remainingMilliseconds(
+    until deadline: ContinuousClock.Instant
+  ) -> Int32? {
+    let rem = deadline - .now
+    guard rem > .zero else { return nil }
+    let ms =
+      rem.components.seconds * 1_000
+      + rem.components.attoseconds / 1_000_000_000_000_000
+    return Int32(min(Int64(Int32.max), max(1, ms)))
+  }
+
   /// Reads up to `buffer.count` bytes from `fd` into `buffer`.
   public static func read(fd: Int32, into buffer: inout [UInt8]) -> Int {
     buffer.withUnsafeMutableBytes { raw in
@@ -44,18 +57,9 @@ public enum POSIXIO: Sendable {
           if pollOnWouldBlock && (err == EAGAIN || err == EWOULDBLOCK) {
             let deadline = ContinuousClock.now + .seconds(1)
             while true {
-              let rem = deadline - .now
-              guard rem > .zero else { return ETIMEDOUT }
-              let ms = Int32(
-                min(
-                  Int64(Int32.max),
-                  max(
-                    1,
-                    rem.components.seconds * 1_000
-                      + rem.components.attoseconds / 1_000_000_000_000_000
-                  )
-                )
-              )
+              guard let ms = remainingMilliseconds(until: deadline) else {
+                return ETIMEDOUT
+              }
               var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
               let ready = Darwin.poll(&pfd, 1, ms)
               if ready < 0 {

@@ -144,7 +144,7 @@ struct VMConsoleView: View {
       guard !Task.isCancelled else { return }
       // Skip the initial settled launch size (so Linux virtio-gpu fbcon boots
       // at clean 16:10 1680x1050) and deduplicate unchanged resizes across
-      // Pause/Resume, sleep/wake, or canceled Full Screen transitions.
+      // Pause/Resume or canceled Full Screen transitions.
       if lastDisplayMetrics == nil || lastDisplayMetrics == key.metrics {
         lastDisplayMetrics = key.metrics
         return
