@@ -4,7 +4,7 @@ A lean, security-first macOS application and CLI for running ARM64 Linux
 virtual machines on Apple Silicon using Apple's native
 `Virtualization.framework`.
 
-**~4 MB** pure Swift (`SwiftUI`, `AppKit`, `Virtualization`). **Zero
+**~5 MB** pure Swift (`SwiftUI`, `AppKit`, `Virtualization`). **Zero
 third-party dependencies.** Requires an **Apple Silicon Mac (`arm64`)** running
 **macOS 26 (Tahoe) or later** and **ARM64 Linux** guest images.
 
@@ -37,27 +37,61 @@ third-party dependencies.** Requires an **Apple Silicon Mac (`arm64`)** running
 
 ## Download & Install
 
-### Option 1: GitHub Releases (Prebuilt)
+### Option 1: Homebrew (Recommended)
+
+Installs `Vetro.app` into `/Applications` and links the `vetro` CLI onto your
+`PATH`:
+
+```bash
+brew tap ziggy42/vetro https://github.com/ziggy42/vetro
+brew install --cask ziggy42/vetro/vetro
+xattr -dr com.apple.quarantine /Applications/Vetro.app
+```
+
+Verify the CLI:
+
+```bash
+vetro --version
+```
+
+To upgrade later:
+
+```bash
+brew upgrade --cask vetro
+xattr -dr com.apple.quarantine /Applications/Vetro.app
+```
+
+> **Gatekeeper note:** Vetro is ad-hoc signed and not notarized with a paid
+> Apple Developer ID, so macOS will show a misleading *"Vetro is damaged"*
+> warning on downloaded builds until you clear the quarantine attribute once —
+> or build from source in seconds with zero dependencies.
+
+### Option 2: Direct Download (`.dmg` / `.zip`)
 
 Download the latest release from
 [GitHub Releases](https://github.com/ziggy42/vetro/releases/latest):
 
-- `Vetro-0.1.0-arm64.dmg` — Drag `Vetro.app` into `/Applications`
-- `Vetro-0.1.0-arm64.zip` — Zipped `Vetro.app` bundle for scripts / `curl`
+- `Vetro-0.0.1-arm64.dmg` — Drag `Vetro.app` into `/Applications`
+- `Vetro-0.0.1-arm64.zip` — Zipped `Vetro.app` bundle for scripts / `curl`
 - `SHA256SUMS.txt` — Verify downloads with `shasum -a 256 -c SHA256SUMS.txt`
 
-> **Gatekeeper note (ad-hoc signed):** Vetro releases are currently ad-hoc
-> signed (no Apple Developer ID / notarization yet). After dragging `Vetro.app`
-> to `/Applications`, clear the macOS quarantine attribute once before opening:
->
-> ```bash
-> xattr -dr com.apple.quarantine /Applications/Vetro.app
-> ```
->
-> Prefer not to run an unsigned binary? Build from source below — it has zero
-> third-party dependencies and compiles in seconds.
+Clear quarantine once after moving `Vetro.app` to `/Applications`:
 
-### Option 2: Build from Source
+```bash
+xattr -dr com.apple.quarantine /Applications/Vetro.app
+```
+
+To put the bundled `vetro` CLI on your `PATH`:
+
+```bash
+ln -sf /Applications/Vetro.app/Contents/Helpers/vetro /usr/local/bin/vetro
+vetro --version
+```
+
+*(Prefix with `sudo` if `/usr/local/bin` is root-owned, or symlink into
+`~/.local/bin/vetro`.)*
+
+### Option 3: Build from Source
 
 Requires Xcode or Apple Command Line Tools (`xcode-select --install`):
 
@@ -68,19 +102,6 @@ git clone https://github.com/ziggy42/vetro.git && cd vetro && make bundle
 This builds and locally signs `./build/Vetro.app` (with `vetro` embedded) and
 `./build/vetro` with no quarantine attribute. Copy `./build/Vetro.app` to
 `/Applications` or launch it directly with `open ./build/Vetro.app`.
-
-### Enable the `vetro` CLI on `PATH`
-
-The `vetro` CLI is bundled inside `Vetro.app`, so one install covers both the
-app and CLI:
-
-```bash
-ln -sf /Applications/Vetro.app/Contents/Helpers/vetro /usr/local/bin/vetro
-vetro --version
-```
-
-*(Prefix with `sudo` if `/usr/local/bin` is root-owned, or symlink into
-`~/.local/bin/vetro`.)*
 
 ## Security-First Defaults
 
@@ -173,8 +194,9 @@ Both `Vetro.app` and `vetro` resolve the runtime data directory in this order:
 
 ## Architecture & Development
 
-`Vetro.app` is ~4 MB total (including the embedded `vetro` CLI) and links only
-Apple system frameworks (`Virtualization`, `SwiftUI`, `AppKit`, `Foundation`).
+`Vetro.app` is ~5 MB total (including the embedded `vetro` CLI, ~2 MB
+compressed) and links only Apple system frameworks (`Virtualization`,
+`SwiftUI`, `AppKit`, `Foundation`).
 
 - `Sources/VetroCore/` — Models, ISO 9660 architecture inspector, security
   validator, sparse disk manager, private VM store,
@@ -193,6 +215,7 @@ Apple system frameworks (`Virtualization`, `SwiftUI`, `AppKit`, `Foundation`).
 - `scripts/release.sh` — Packages `build/release/Vetro-<version>-arm64.dmg`,
   `.zip`, and `SHA256SUMS.txt` using built-in macOS tools (`hdiutil`, `ditto`,
   `shasum`).
+- `Casks/vetro.rb` — Homebrew Cask formula for `brew install --cask`.
 - `Vetro.entitlements` — Minimal virtualization-only entitlement plist.
 
 ```bash

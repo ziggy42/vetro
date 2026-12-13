@@ -320,7 +320,7 @@ struct IPCAndCLITests {
       try CLIParser.parse(["--help"])
         == CLIInvocation(command: .help, json: false)
     )
-    #expect(VetroVersion.current == "0.1.0")
+    #expect(VetroVersion.current == "0.0.1")
     #expect(
       try CLIParser.parse(["--version"])
         == CLIInvocation(command: .version, json: false)
