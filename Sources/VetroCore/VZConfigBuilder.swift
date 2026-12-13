@@ -72,9 +72,6 @@ public enum VZConfigBuilder: Sendable {
     vzConfig.usbControllers = try buildUSBControllers(for: config)
     vzConfig.storageDevices = try buildStorageDevices(for: config, store: store)
     vzConfig.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
-    vzConfig.memoryBalloonDevices = [
-      VZVirtioTraditionalMemoryBalloonDeviceConfiguration()
-    ]
 
     if config.security.networkMode == .nat {
       let net = VZVirtioNetworkDeviceConfiguration()

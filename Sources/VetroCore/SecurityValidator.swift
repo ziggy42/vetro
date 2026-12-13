@@ -14,7 +14,7 @@ public enum SecurityValidator: Sendable {
 
   private static let blockedAbsolutePaths = [
     "/System", "/Library", "/Applications", "/usr", "/bin", "/sbin", "/dev",
-    "/etc", "/Volumes", "/private/etc", "/private/var/db", "/private/var/log",
+    "/etc", "/private/etc", "/private/var/db", "/private/var/log",
     "/private/var/root", "/private/var/run", "/private/var/vm",
   ]
 
@@ -41,12 +41,7 @@ public enum SecurityValidator: Sendable {
   /// Validates and trims a VM display name.
   @discardableResult
   public static func validateVMName(_ name: String) throws -> String {
-    let trimmed = try checkSafeLabel(
-      name, kind: "VM name", max: maxVMNameLength)
-    if trimmed == "." || trimmed == ".." || trimmed.contains("..") {
-      throw VetroError.validation("VM name cannot contain path traversal")
-    }
-    return trimmed
+    try checkSafeLabel(name, kind: "VM name", max: maxVMNameLength)
   }
 
   /// Validates and trims a single-glyph emoji badge.
@@ -65,29 +60,17 @@ public enum SecurityValidator: Sendable {
     memoryGiB: Int,
     diskSizeGiB: Int
   ) throws {
-    let minCPU = VZVirtualMachineConfiguration.minimumAllowedCPUCount
-    let maxCPU = VZVirtualMachineConfiguration.maximumAllowedCPUCount
-    guard (minCPU...maxCPU).contains(cpuCount) else {
+    let host = HostResources.current()
+    guard (host.minCPUs...host.maxCPUs).contains(cpuCount) else {
       throw VetroError.validation(
-        "CPU count \(cpuCount) outside \(minCPU)...\(maxCPU)"
+        "CPU count \(cpuCount) outside \(host.minCPUs)...\(host.maxCPUs)"
       )
     }
 
-    guard memoryGiB >= 1 else {
-      throw VetroError.validation("memory must be at least 1 GiB")
-    }
-    let (bytes, overflow) = UInt64(memoryGiB).multipliedReportingOverflow(
-      by: bytesPerGiB
-    )
-    let minMem = VZVirtualMachineConfiguration.minimumAllowedMemorySize
-    let maxMem = min(
-      VZVirtualMachineConfiguration.maximumAllowedMemorySize,
-      ProcessInfo.processInfo.physicalMemory
-    )
-    guard !overflow, bytes >= minMem, bytes <= maxMem else {
-      let maxGiB = Int(maxMem / bytesPerGiB)
+    guard (host.minMemoryGiB...host.maxMemoryGiB).contains(memoryGiB) else {
       throw VetroError.validation(
-        "memory \(memoryGiB) GiB outside 1...\(maxGiB) GiB"
+        "memory \(memoryGiB) GiB outside "
+          + "\(host.minMemoryGiB)...\(host.maxMemoryGiB) GiB"
       )
     }
 
@@ -327,7 +310,10 @@ public enum SecurityValidator: Sendable {
   ) throws {
     let resolvedHome =
       home == cachedHome ? cachedHome : canonicalizeBestEffort(home)
-    if canonical == "/" || canonical.lowercased() == resolvedHome.lowercased() {
+    let lowered = canonical.lowercased()
+    if canonical == "/" || lowered == "/volumes"
+      || lowered == resolvedHome.lowercased()
+    {
       throw VetroError.validation("Blocked sensitive host path: \(canonical)")
     }
     let blocked =
@@ -352,11 +338,15 @@ public enum SecurityValidator: Sendable {
   }
 
   /// Blocks attaching another VM's disk or sensitive host files as an ISO
-  /// while keeping `.vetro/isos/` (including `~/.vetro/isos/`) allowed.
+  /// while keeping `.vetro/isos/` (including `~/.vetro/isos/`) and external
+  /// drives under `/Volumes/<drive>/...` allowed.
   internal static func enforceISOPathDenylist(
     _ canonical: String,
     home: String = cachedHome
   ) throws {
+    if canonical.lowercased() == "/volumes" {
+      throw VetroError.validation("Blocked sensitive host path: \(canonical)")
+    }
     let resolvedHome =
       home == cachedHome ? cachedHome : canonicalizeBestEffort(home)
     let blocked =

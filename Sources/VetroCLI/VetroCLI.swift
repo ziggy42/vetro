@@ -63,7 +63,14 @@ struct VetroCLI {
       ) {
         vms = resp.vms ?? []
       } else {
-        vms = try store.loadAll().map { VMInfo(config: $0, state: .stopped) }
+        vms = try store.loadAll().map { cfg in
+          let locked = store.isLocked(id: cfg.id)
+          return VMInfo(
+            config: cfg,
+            state: locked ? .running : .stopped,
+            runningExternally: locked
+          )
+        }
       }
       if json {
         emitJSON(IPCResponse(ok: true, vms: vms))
@@ -79,12 +86,15 @@ struct VetroCLI {
       ) {
         vm = try unwrapVM(resp)
       } else {
+        let cfg = try VMStore.resolveConfig(
+          identifier: id,
+          in: try store.loadAll()
+        )
+        let locked = store.isLocked(id: cfg.id)
         vm = VMInfo(
-          config: try VMStore.resolveConfig(
-            identifier: id,
-            in: try store.loadAll()
-          ),
-          state: .stopped
+          config: cfg,
+          state: locked ? .running : .stopped,
+          runningExternally: locked
         )
       }
       if json { emitJSON(IPCResponse(ok: true, vm: vm)) } else { printInfo(vm) }
@@ -180,11 +190,18 @@ struct VetroCLI {
     label: "io.github.ziggy42.vetro.cli.signals"
   )
 
+  private static let terminalResetSequence: [UInt8] = Array(
+    "\u{1B}[?1049l\u{1B}[?1000;1002;1003;1006l\u{1B}[?2004l\u{1B}[0m".utf8
+  )
+
   private static func restoreTerminal() {
     guard hasSavedTermios else { return }
     hasSavedTermios = false
     var original = savedTermios
     _ = tcsetattr(STDIN_FILENO, TCSANOW, &original)
+    if isatty(STDOUT_FILENO) != 0 {
+      _ = POSIXIO.writeAll(fd: STDOUT_FILENO, terminalResetSequence)
+    }
   }
 
   private static func enterRawTerminal() {
@@ -550,10 +567,11 @@ struct VetroCLI {
       return
     }
     for vm in vms {
+      let stateLabel = vm.runningExternally ? "running (cli)" : vm.state
       let net = vm.networkMode == .none ? "offline" : "nat"
       let clip = vm.clipboardSharing ? "clipboard:on" : "clipboard:off"
       print(
-        "\(vm.emoji) \(vm.name)\t\(vm.state)\t"
+        "\(vm.emoji) \(vm.name)\t\(stateLabel)\t"
           + "\(vm.cpuCount)c/\(vm.memoryGiB)GB/\(vm.diskSizeGiB)GB\t"
           + "\(net)\t\(vm.ipAddress ?? "-")\t\(clip)\t\(vm.id.uuidString)"
       )
@@ -561,12 +579,13 @@ struct VetroCLI {
   }
 
   private static func printInfo(_ vm: VMInfo) {
+    let stateLabel = vm.runningExternally ? "running (cli)" : vm.state
     let ipLine = vm.ipAddress.map { "\nIP Address: \($0)" } ?? ""
     print(
       """
       Name:       \(vm.emoji) \(vm.name)
       ID:         \(vm.id.uuidString)
-      State:      \(vm.state)\(ipLine)
+      State:      \(stateLabel)\(ipLine)
       CPU:        \(vm.cpuCount) cores
       Memory:     \(vm.memoryGiB) GB
       Disk:       \(vm.diskSizeGiB) GB

@@ -39,9 +39,9 @@ Vetro's aesthetic draws from precision optics (Leica, Braun, blown glass) and mo
 Vetro follows standard multi-window macOS conventions (with `tabbingMode = .disallowed` across all windows and zero menu bar icon clutter):
 
 ### A. Manager Window — Seamless Borderless Canvas
-- Compact default (`480 × 380 pt`, freely resizable) with **zero toolbar hairline** (`titlebarSeparatorStyle = .none`) and hidden titlebar text (`window.titleVisibility = .hidden`, while `.navigationTitle("Vetro")` populates the Window menu and Mission Control).
+- Compact default (`480 × 380 pt`, freely resizable) with **zero toolbar hairline** (`.windowToolbarStyle(.unified(showsTitle: false))`, `.toolbar(removing: .title)`, `.toolbarBackgroundVisibility(.hidden, for: .windowToolbar)`, `.containerBackground(VetroTheme.canvasBackground, for: .window)`, while `.navigationTitle("Vetro")` populates the Window menu and Mission Control).
 - **Right**: Accent-blue **`+ New Machine`** (`⌘N`) capsule with `.sharedBackgroundVisibility(.hidden)` on macOS 26+ (zero double-platter).
-- **Keyboard-first navigation & silent `.iso`/`.img` drop**: `↑`/`↓` moves a refined `1.25 pt` inset accent ring (`Return` starts/opens, `⌘,` opens Settings, `⌘⌫` requests Delete, `Esc` clears selection); dragging an `.iso`/`.img` file over the window reveals an inset `12 pt` Optical Glass accent halo and opens `NewVMSheet` pre-validated with auto-suggested OS name & emoji (**zero** resting chrome).
+- **Keyboard-first navigation & silent `.iso`/`.img` drop**: Single-click or `↑`/`↓` selects a row with a refined `1.25 pt` inset accent ring (double-click or `Return` starts/opens, `▶ Start` / `Open` fires on one click, `⌘,` opens Settings, `⌘⌫` requests Delete, `Esc` clears selection); dragging an `.iso`/`.img` file over the window reveals an inset `12 pt` Optical Glass accent halo and opens `NewVMSheet` pre-validated with auto-suggested OS name & emoji (**zero** resting chrome).
 - Closing the Manager window keeps running machines alive silently in the Dock; clicking the Dock icon or choosing `Window → Show Machines` (`⌘0`) brings the Manager back immediately.
 
 ### B. Dedicated VM Console Window — Grounded Non-Overlapping Chrome
@@ -80,8 +80,8 @@ Each row stays strictly **2 lines**:
 | Role | Style | Size / Weight | Color |
 | --- | --- | --- | --- |
 | Window / Console Title | `.headline` | `14.5 pt` Semibold | `text.primary` |
-| VM Row Title | `.headline` | `14.5 pt` Semibold | `text.primary` |
-| Empty State Title | `.title3` | `16 pt` Medium | `text.primary` |
+| VM Row Title | `.headline` | `14 pt` Semibold | `text.primary` |
+| Empty State Title | `.title3` | `16.5 pt` Semibold | `text.primary` |
 | Row Line 2 / Form Body | `.subheadline` | `12.5–13 pt` Regular | `text.secondary` |
 | Console Input Hint | `.caption` | `12 pt` Medium | High-contrast over `surface.overlay` |
 

@@ -12,10 +12,15 @@ struct VMSettingsSheet: View {
 
   @State private var draft: VMConfig
   @State private var diskUsage: (logical: Int64, allocated: Int64)?
+  @State private var showISOImporter = false
   @State private var errorMessage: String?
 
-  private var isActive: Bool {
-    vm.state.isActive
+  private var isLocked: Bool {
+    vm.isBusy
+  }
+
+  private var isLockedExternally: Bool {
+    vm.isLockedExternally && !vm.state.isActive
   }
 
   init(
@@ -36,7 +41,8 @@ struct VMSettingsSheet: View {
           MachineIdentityRow(
             emoji: $draft.emoji,
             name: $draft.name,
-            status: vm.state
+            status: vm.state,
+            isLockedExternally: isLockedExternally
           )
         }
 
@@ -49,10 +55,10 @@ struct VMSettingsSheet: View {
             SecurityValidator.minDiskSizeGiB,
             vm.config.diskSizeGiB
           ),
-          disabled: isActive
+          disabled: isLocked
         )
 
-        SecuritySectionView(security: $draft.security, disabled: isActive)
+        SecuritySectionView(security: $draft.security, disabled: isLocked)
 
         Section(
           content: {
@@ -67,18 +73,7 @@ struct VMSettingsSheet: View {
               }
             }
 
-            if let isoName = vm.attachedISOName {
-              LabeledContent("Installer Image") {
-                HStack(spacing: 8) {
-                  Text(isoName)
-                    .font(.caption)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                  Button("Eject") { ejectLiveISO() }
-                    .controlSize(.small)
-                }
-              }
-            }
+            installerImageRow
 
             if let usage = diskUsage {
               LabeledContent("Storage") {
@@ -129,6 +124,7 @@ struct VMSettingsSheet: View {
           onRequestDelete(vm)
         }
         .foregroundStyle(.red)
+        .disabled(isLockedExternally)
         Spacer()
         Button("Cancel") { dismiss() }
           .keyboardShortcut(.cancelAction)
@@ -143,7 +139,14 @@ struct VMSettingsSheet: View {
       .padding(.vertical, 12)
     }
     .frame(width: 480, height: 640)
+    .fileImporter(
+      isPresented: $showISOImporter,
+      allowedContentTypes: VetroTheme.installerImageTypes
+    ) { result in
+      handleISOSelection(result)
+    }
     .task {
+      vm.refreshExternalLockState()
       diskUsage = vm.diskUsageBytes()
     }
     .task(id: vm.state) {
@@ -157,15 +160,77 @@ struct VMSettingsSheet: View {
     }
   }
 
+  @ViewBuilder
+  private var installerImageRow: some View {
+    if isLocked {
+      if let isoName = vm.attachedISOName {
+        LabeledContent("Installer Image") {
+          HStack(spacing: 8) {
+            Text(isoName)
+              .font(.caption)
+              .lineLimit(1)
+              .truncationMode(.middle)
+            if !isLockedExternally {
+              Button("Eject") { ejectLiveISO() }
+                .controlSize(.small)
+            }
+          }
+        }
+      }
+    } else {
+      LabeledContent("Installer Image") {
+        HStack(spacing: 8) {
+          if let path = draft.isoPath, !path.isEmpty {
+            Text(URL(fileURLWithPath: path).lastPathComponent)
+              .font(.caption)
+              .lineLimit(1)
+              .truncationMode(.middle)
+            Button("Change…") {
+              errorMessage = nil
+              showISOImporter = true
+            }
+            .controlSize(.small)
+            Button("Eject") {
+              draft.isoPath = nil
+              errorMessage = nil
+            }
+            .controlSize(.small)
+          } else {
+            Text("None")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+            Button("Choose…") {
+              errorMessage = nil
+              showISOImporter = true
+            }
+            .controlSize(.small)
+          }
+        }
+      }
+    }
+  }
+
+  private func handleISOSelection(_ result: Result<URL, Error>) {
+    errorMessage = nil
+    do {
+      let url = try result.get()
+      let validated = try SecurityValidator.validateISOPath(url.path)
+      draft.isoPath = validated.path
+    } catch {
+      errorMessage = error.localizedDescription
+    }
+  }
+
   private func saveChanges() {
     errorMessage = nil
-    var toSave = isActive ? vm.config : draft
-    if isActive {
+    vm.refreshExternalLockState()
+    var toSave = isLocked ? vm.config : draft
+    if isLocked {
       toSave.name = draft.name
       toSave.emoji = draft.emoji
-    } else {
-      toSave.isoPath = vm.config.isoPath
     }
+    toSave.createdAt = vm.config.createdAt
+    toSave.lastStartedAt = vm.config.lastStartedAt
     do {
       try manager.updateVM(toSave)
       dismiss()

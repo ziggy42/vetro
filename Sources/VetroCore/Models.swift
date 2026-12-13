@@ -195,13 +195,14 @@ public enum VetroError: LocalizedError, Sendable, Equatable {
   case validation(String)
   case unsupportedArchitecture(String)
   case ambiguousVMName(String)
+  case alreadyRunning(String)
   case ipcError(String)
   case operation(String)
 
   public var errorDescription: String? {
     switch self {
     case .validation(let msg), .unsupportedArchitecture(let msg),
-      .operation(let msg):
+      .alreadyRunning(let msg), .operation(let msg):
       return msg
     case .ambiguousVMName(let name):
       return "Multiple virtual machines match '\(name)'; specify a UUID instead"

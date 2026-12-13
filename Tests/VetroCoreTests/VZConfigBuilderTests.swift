@@ -51,7 +51,7 @@ struct VZConfigBuilderTests {
     #expect(vzConfig.usbControllers.count == 1)
     #expect(vzConfig.storageDevices.count == 1)
     #expect(vzConfig.entropyDevices.count == 1)
-    #expect(vzConfig.memoryBalloonDevices.count == 1)
+    #expect(vzConfig.memoryBalloonDevices.isEmpty)
 
     // Network defaults to NAT (1 device).
     #expect(vzConfig.networkDevices.count == 1)

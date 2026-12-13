@@ -36,6 +36,23 @@ internal final class VMLock: @unchecked Sendable {
     fd = -1
   }
 
+  /// Non-blocking probe returning `true` iff another open file description
+  /// currently holds the exclusive lock for `vmDirectory`.
+  static func isLocked(for vmDirectory: URL) -> Bool {
+    let path = vmDirectory.appending(
+      path: ".lock",
+      directoryHint: .notDirectory
+    ).path
+    let fd = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+    guard fd >= 0 else { return false }
+    defer { Darwin.close(fd) }
+    if flock(fd, LOCK_EX | LOCK_NB) == 0 {
+      _ = flock(fd, LOCK_UN)
+      return false
+    }
+    return errno == EWOULDBLOCK || errno == EAGAIN
+  }
+
   deinit { release() }
 }
 
@@ -155,6 +172,11 @@ public final class VMStore: Sendable {
 
   public func vmDirectoryExists(for id: UUID) -> Bool {
     FileManager.default.fileExists(atPath: vmDirectory(for: id).path)
+  }
+
+  /// Returns `true` if another process currently holds this VM's `.lock`.
+  public func isLocked(id: UUID) -> Bool {
+    VMLock.isLocked(for: vmDirectory(for: id))
   }
 
   internal func acquireLock(for id: UUID) throws -> VMLock {

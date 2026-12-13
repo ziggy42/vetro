@@ -39,6 +39,10 @@ if [[ -z "$VERSION" ]]; then
   echo "Error: could not read VetroVersion.current from Models.swift" >&2
   exit 1
 fi
+BUILD_NUMBER="$(git rev-list --count HEAD 2>/dev/null || echo 1)"
+if [[ ! "$BUILD_NUMBER" =~ ^[0-9]+$ ]]; then
+  BUILD_NUMBER="1"
+fi
 
 SWIFT_BUILD_FLAGS=(-c "$CONFIG" -Xswiftc -warnings-as-errors)
 if [[ -n "${SWIFT_EXTRA_FLAGS:-}" ]]; then
@@ -130,7 +134,7 @@ cat > "$CONTENTS_DIR/Info.plist" <<PLIST
   <key>CFBundleShortVersionString</key>
   <string>${VERSION}</string>
   <key>CFBundleVersion</key>
-  <string>1</string>
+  <string>${BUILD_NUMBER}</string>
   <key>LSApplicationCategoryType</key>
   <string>public.app-category.developer-tools</string>
   <key>LSMinimumSystemVersion</key>

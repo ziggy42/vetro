@@ -59,6 +59,8 @@ final class WorkspaceCoordinator {
   }
 
   func openConsoleWindow(for vm: VMRuntime) {
+    vm.refreshExternalLockState()
+    guard !vm.isLockedExternally else { return }
     NSApp.activate()
     startOrResumeIfNeeded(vm)
     if let onOpenConsoleWindow {
@@ -175,6 +177,8 @@ final class WorkspaceCoordinator {
   ) {
     switch action {
     case .open:
+      vm.refreshExternalLockState()
+      guard !vm.isLockedExternally else { return }
       startOrResumeIfNeeded(vm)
       openConsole(vm.id)
     case .pause:
@@ -233,6 +237,12 @@ final class VetroAppDelegate: NSObject, NSApplicationDelegate {
       do {
         try server.start()
         ipcServer = server
+      } catch VetroError.alreadyRunning {
+        if handoffToExistingInstance() {
+          return
+        }
+        manager.lastError =
+          "Another Vetro instance is already running for this data directory."
       } catch {
         manager.lastError = error.localizedDescription
       }
@@ -240,6 +250,18 @@ final class VetroAppDelegate: NSObject, NSApplicationDelegate {
     registerSleepWakeObservers()
     NSApp.activate()
     ensureMainWindowPresentedOnLaunch()
+  }
+
+  private func handoffToExistingInstance() -> Bool {
+    guard let bundleID = Bundle.main.bundleIdentifier else { return false }
+    let currentPID = ProcessInfo.processInfo.processIdentifier
+    let others = NSRunningApplication.runningApplications(
+      withBundleIdentifier: bundleID
+    ).filter { $0.processIdentifier != currentPID && !$0.isTerminated }
+    guard let existing = others.first else { return false }
+    existing.activate()
+    NSApp.terminate(nil)
+    return true
   }
 
   private func ensureMainWindowPresentedOnLaunch() {
@@ -270,19 +292,26 @@ final class VetroAppDelegate: NSObject, NSApplicationDelegate {
   }
 
   func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+    manager.refreshExternalStates()
     let menu = NSMenu()
-    let activeVMs = manager.vms.filter { $0.state.isActive }
-    let stoppedVMs = manager.vms.filter { !$0.state.isActive }
+    let activeVMs = manager.vms.filter { $0.isBusy }
+    let stoppedVMs = manager.vms.filter { !$0.isBusy }
 
     for vm in activeVMs {
-      let verb = vm.state == .paused ? "Resume" : "Open"
+      let isExternal = vm.isLockedExternally && !vm.state.isActive
+      let title =
+        isExternal
+        ? "In CLI: \(vm.config.emoji) \(vm.config.name)"
+        : "\(vm.state == .paused ? "Resume" : "Open") "
+          + "\(vm.config.emoji) \(vm.config.name)"
       let item = NSMenuItem(
-        title: "\(verb) \(vm.config.emoji) \(vm.config.name)",
-        action: #selector(openMachineFromDock(_:)),
+        title: title,
+        action: isExternal ? nil : #selector(openMachineFromDock(_:)),
         keyEquivalent: ""
       )
-      item.target = self
+      item.target = isExternal ? nil : self
       item.representedObject = vm.id
+      item.isEnabled = !isExternal
       menu.addItem(item)
     }
 
@@ -801,7 +830,8 @@ struct ManagerWindowView: View {
         },
         deleteSelected: {
           guard !coordinator.hasOpenManagerModal,
-            let vm = coordinator.selectedVM
+            let vm = coordinator.selectedVM,
+            !vm.isLockedExternally
           else { return }
           coordinator.pendingDeleteVM = vm
         },
@@ -809,7 +839,9 @@ struct ManagerWindowView: View {
         canOpenSettings:
           !manager.vms.isEmpty && !coordinator.hasOpenManagerModal,
         canDeleteSelected:
-          coordinator.selectedVM != nil && !coordinator.hasOpenManagerModal
+          coordinator.selectedVM != nil
+          && !(coordinator.selectedVM?.isLockedExternally ?? false)
+          && !coordinator.hasOpenManagerModal
       )
     )
     .sheet(item: $coordinator.newMachineRequest) { request in

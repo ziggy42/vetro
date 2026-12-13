@@ -14,7 +14,7 @@ third-party dependencies.** Requires an **Apple Silicon Mac (`arm64`)** running
 - **Native & lightweight**: Pure Swift targeting Apple's
   `Virtualization.framework` directly — no Electron, no QEMU, no background
   daemons, and zero external SwiftPM packages.
-- **Isolated by default**: Every new machine starts locked down —
+- **Private by default**: Every new machine starts locked down —
   clipboard sharing OFF, shared folders OFF, microphone OFF, and explicit
   offline/isolated mode that omits the virtual NIC completely.
 - **Calm macOS UX**: Compact Optical Glass Manager window with drag-and-drop

@@ -47,6 +47,23 @@ struct SecurityDefaultsAndValidationTests {
       try SecurityValidator.enforcePathDenylist(
         "\(fakeHome)/.vetro/isos", home: fakeHome)
     }
+
+    // External drives under /Volumes/<drive>/... are allowed for ISOs and
+    // shared folders while bare /Volumes itself remains blocked.
+    try SecurityValidator.enforceISOPathDenylist(
+      "/Volumes/ExternalSSD/ubuntu-arm64.iso",
+      home: fakeHome
+    )
+    try SecurityValidator.enforcePathDenylist(
+      "/Volumes/ExternalSSD/Projects",
+      home: fakeHome
+    )
+    #expect(throws: VetroError.self) {
+      try SecurityValidator.enforceISOPathDenylist("/Volumes", home: fakeHome)
+    }
+    #expect(throws: VetroError.self) {
+      try SecurityValidator.enforcePathDenylist("/Volumes", home: fakeHome)
+    }
   }
 
   @Test func uniqueMountTagSanitizesAndDeduplicates() throws {
@@ -74,6 +91,10 @@ struct SecurityDefaultsAndValidationTests {
     #expect(
       try SecurityValidator.validateVMName("  Ubuntu Work  ") == "Ubuntu Work"
     )
+    #expect(
+      try SecurityValidator.validateVMName("Ubuntu 24.04..26.04")
+        == "Ubuntu 24.04..26.04"
+    )
 
     #expect(throws: VetroError.self) {
       try SecurityValidator.validateVMName("")
@@ -89,9 +110,6 @@ struct SecurityDefaultsAndValidationTests {
     }
     #expect(throws: VetroError.self) {
       try SecurityValidator.validateVMName("foo\\bar")
-    }
-    #expect(throws: VetroError.self) {
-      try SecurityValidator.validateVMName("..")
     }
     #expect(throws: VetroError.self) {
       try SecurityValidator.validateVMName("bad\u{0007}name")
@@ -151,6 +169,14 @@ struct SecurityDefaultsAndValidationTests {
         cpuCount: 2,
         memoryGiB: 2,
         diskSizeGiB: 9_999
+      )
+    }
+    // Memory above HostResources.maxMemoryGiB (leaving macOS headroom) fails.
+    #expect(throws: VetroError.self) {
+      try SecurityValidator.validateResourceLimits(
+        cpuCount: host.recommendedCPUs,
+        memoryGiB: host.maxMemoryGiB + 1,
+        diskSizeGiB: 40
       )
     }
     // Huge memoryGiB must fail cleanly instead of trapping on UInt64 overflow.

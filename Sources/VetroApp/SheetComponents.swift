@@ -66,6 +66,7 @@ struct MachineIdentityRow: View {
   @Binding var emoji: String
   @Binding var name: String
   var status: VMState? = nil
+  var isLockedExternally: Bool = false
 
   var body: some View {
     HStack(alignment: .center, spacing: 14) {
@@ -77,7 +78,10 @@ struct MachineIdentityRow: View {
             .foregroundStyle(.secondary)
           if let status {
             Spacer()
-            StatusCapsule(state: status)
+            StatusCapsule(
+              state: status,
+              isLockedExternally: isLockedExternally
+            )
           }
         }
         TextField("Ubuntu Desktop", text: $name)
@@ -376,6 +380,7 @@ struct SecuritySectionView: View {
           .background(Color.primary.opacity(0.06), in: Circle())
       }
       .buttonStyle(.plain)
+      .accessibilityLabel("Add Shared Folder")
       .help("Add shared folder")
     }
 
@@ -414,6 +419,7 @@ struct SecuritySectionView: View {
               .foregroundStyle(.secondary)
           }
           .buttonStyle(.plain)
+          .accessibilityLabel("Remove Shared Folder")
           .help("Remove shared folder")
         }
 

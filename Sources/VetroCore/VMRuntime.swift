@@ -15,16 +15,23 @@ public final class VMRuntime: NSObject, Identifiable {
   public private(set) var virtualMachine: VZVirtualMachine?
   public private(set) var serialConsole: SerialConsole?
   public private(set) var ipAddress: String?
+  public private(set) var isLockedExternally: Bool = false
 
   private let store: VMStore
-  private var shutdownHintTask: Task<Void, Never>?
+  @ObservationIgnored private var shutdownHintTask: Task<Void, Never>?
   @ObservationIgnored private var vmLock: VMLock?
   @ObservationIgnored private var ipRefreshTask: Task<Void, Never>?
   @ObservationIgnored private var inactiveWaiters:
     [UUID: CheckedContinuation<Void, Never>] = [:]
 
+  public var isBusy: Bool { state.isActive || isLockedExternally }
+
   public var attachedISOName: String? {
     config.isoPath.map { URL(fileURLWithPath: $0).lastPathComponent }
+  }
+
+  public func refreshExternalLockState() {
+    isLockedExternally = !state.isActive && store.isLocked(id: id)
   }
 
   public func refreshIPAddress() async {
@@ -71,7 +78,12 @@ public final class VMRuntime: NSObject, Identifiable {
   }
 
   public func makeInfo() -> VMInfo {
-    VMInfo(config: config, state: state, ipAddress: ipAddress)
+    VMInfo(
+      config: config,
+      state: isLockedExternally ? .running : state,
+      ipAddress: ipAddress,
+      runningExternally: isLockedExternally
+    )
   }
 
   public func start(headless: Bool = false) async throws {
@@ -81,21 +93,28 @@ public final class VMRuntime: NSObject, Identifiable {
       )
     }
 
+    let acquired: VMLock
+    do {
+      acquired = try store.acquireLock(for: id)
+    } catch {
+      refreshExternalLockState()
+      throw error
+    }
+
     var bootConfig = config
     if store.ejectMissingISOIfNeeded(&bootConfig) { config = bootConfig }
     lastError = nil
     ipAddress = nil
+    isLockedExternally = false
     ipRefreshTask?.cancel()
     ipRefreshTask = nil
     clearShutdownRequested()
     state = .starting
 
     var console: SerialConsole?
-    var lock: VMLock?
+    let lock: VMLock = acquired
     var startedVM: VZVirtualMachine?
     do {
-      let acquired = try store.acquireLock(for: id)
-      lock = acquired
       let created = try SerialConsole()
       console = created
       let vzConfig = try VZConfigBuilder.build(
@@ -126,11 +145,11 @@ public final class VMRuntime: NSObject, Identifiable {
         startedVM == nil || self.virtualMachine === startedVM
       if stillOwnsAttempt {
         console?.close()
-        lock?.release()
+        lock.release()
         teardown(state: .error, error: error.localizedDescription)
       } else {
         if serialConsole !== console { console?.close() }
-        if vmLock !== lock { lock?.release() }
+        if vmLock !== lock { lock.release() }
       }
       throw error
     }
@@ -205,7 +224,8 @@ public final class VMRuntime: NSObject, Identifiable {
   }
 
   /// Restarts gracefully (ACPI + grace period), falling back to `forceStop()`.
-  public func restart(gracePeriodSeconds: TimeInterval = 5.0) async throws {
+  public func restart(gracePeriodSeconds: TimeInterval = 15.0) async throws {
+    if state == .paused { try? await resume() }
     if state == .running {
       try? requestStop()
       await Self.waitUntilInactive(
@@ -253,10 +273,18 @@ public final class VMRuntime: NSObject, Identifiable {
       || normalized.displayHeight != config.displayHeight
       || normalized.security != config.security || isoChanged
 
-    if hardwareChanged && state.isActive {
-      throw VetroError.operation(
-        "stop the VM before changing hardware or security settings"
-      )
+    if hardwareChanged {
+      if state.isActive {
+        throw VetroError.operation(
+          "stop the VM before changing hardware or security settings"
+        )
+      }
+      if store.isLocked(id: id) {
+        isLockedExternally = true
+        throw VetroError.operation(
+          "virtual machine is currently running in another process"
+        )
+      }
     }
     if normalized.diskSizeGiB != config.diskSizeGiB {
       try DiskImage.resize(
@@ -347,6 +375,7 @@ public final class VMRuntime: NSObject, Identifiable {
     virtualMachine = nil
     vmLock?.release()
     vmLock = nil
+    isLockedExternally = false
     state = newState
     if let error { lastError = error }
     resumeAllWaiters()
@@ -464,8 +493,15 @@ public final class VMManager {
       vms = try store.loadAll().map {
         existing[$0.id] ?? VMRuntime(config: $0, store: store)
       }
+      refreshExternalStates()
     } catch {
       lastError = error.localizedDescription
+    }
+  }
+
+  public func refreshExternalStates() {
+    for runtime in vms {
+      runtime.refreshExternalLockState()
     }
   }
 
@@ -496,7 +532,10 @@ public final class VMManager {
     vms.first { $0.id == id }
   }
 
-  public func stopAllRunning(gracePeriodSeconds: TimeInterval = 5.0) async {
+  public func stopAllRunning(gracePeriodSeconds: TimeInterval = 15.0) async {
+    for runtime in vms where runtime.state == .paused {
+      try? await runtime.resume()
+    }
     let running = vms.filter { $0.state == .running }
     for runtime in running { try? runtime.requestStop() }
     await VMRuntime.waitUntilInactive(

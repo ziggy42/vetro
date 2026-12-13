@@ -29,8 +29,14 @@ public struct VMInfo: Codable, Sendable, Equatable {
   public let sharedFolderCount: Int
   public let createdAt: Date
   public let lastStartedAt: Date?
+  public let runningExternally: Bool
 
-  public init(config: VMConfig, state: VMState, ipAddress: String? = nil) {
+  public init(
+    config: VMConfig,
+    state: VMState,
+    ipAddress: String? = nil,
+    runningExternally: Bool = false
+  ) {
     self.id = config.id
     self.name = config.name
     self.emoji = config.emoji
@@ -47,6 +53,7 @@ public struct VMInfo: Codable, Sendable, Equatable {
     self.sharedFolderCount = config.security.sharedFolders.count
     self.createdAt = config.createdAt
     self.lastStartedAt = config.lastStartedAt
+    self.runningExternally = runningExternally
   }
 }
 
@@ -333,7 +340,7 @@ public final class IPCServer: @unchecked Sendable {
         throw VetroError.ipcError("refusing to replace non-socket at \(path)")
       }
       if IPCSocketIO.isListening(socketPath: path) {
-        throw VetroError.ipcError(
+        throw VetroError.alreadyRunning(
           "another Vetro instance is listening at \(path)")
       }
       unlinkSocketIfSocket(path)
@@ -551,6 +558,7 @@ public final class IPCServer: @unchecked Sendable {
     do {
       switch request.command {
       case .list:
+        manager.refreshExternalStates()
         for rt in manager.vms
         where rt.state == .running || rt.state == .paused {
           await rt.refreshIPAddress()
@@ -558,6 +566,7 @@ public final class IPCServer: @unchecked Sendable {
         return IPCResponse(ok: true, vms: manager.vms.map { $0.makeInfo() })
       case .info:
         let rt = try resolve(request.identifier)
+        rt.refreshExternalLockState()
         if rt.state == .running || rt.state == .paused {
           await rt.refreshIPAddress()
         }

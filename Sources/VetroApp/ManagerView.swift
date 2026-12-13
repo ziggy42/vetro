@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import VetroCore
 
@@ -94,6 +95,7 @@ private struct EmptyManagerStageView: View {
             }
           }
           .buttonStyle(.plain)
+          .accessibilityLabel("New Machine")
           .help("Create a new virtual machine (⌘N)")
           Text("to create one")
             .font(.system(size: 12.5))
@@ -163,7 +165,17 @@ struct ManagerView: View {
     .focusEffectDisabled()
     .focused($isKeyboardFocused)
     .onChange(of: isModalPresented, initial: true) { _, presented in
-      if !presented { isKeyboardFocused = true }
+      if !presented {
+        isKeyboardFocused = true
+        manager.refreshExternalStates()
+      }
+    }
+    .onReceive(
+      NotificationCenter.default.publisher(
+        for: NSApplication.didBecomeActiveNotification
+      )
+    ) { _ in
+      manager.refreshExternalStates()
     }
     .onChange(of: manager.vms.isEmpty) { _, isEmpty in
       if !isEmpty && !isModalPresented { isKeyboardFocused = true }
@@ -211,6 +223,10 @@ struct ManagerView: View {
             VMRowView(
               vm: vm,
               isSelected: selectedVMID == vm.id,
+              onSelect: {
+                selectedVMID = vm.id
+                isKeyboardFocused = true
+              },
               onAction: onAction
             )
             .id(vm.id)
@@ -293,7 +309,7 @@ struct ManagerView: View {
     } else {
       target = nil
     }
-    guard let target else { return .ignored }
+    guard let target, !target.isLockedExternally else { return .ignored }
     onAction(target, .open)
     return .handled
   }
@@ -308,7 +324,8 @@ struct ManagerView: View {
     guard !isModalPresented,
       press.modifiers == .command,
       let id = selectedVMID,
-      let target = manager.vm(for: id)
+      let target = manager.vm(for: id),
+      !target.isLockedExternally
     else {
       return .ignored
     }

@@ -238,7 +238,9 @@ struct VMStoreAndDiskTests {
     #expect(secondLoad.isoPath == nil)
   }
 
-  @Test func vmFlockPreventsConcurrentLockDeleteAndResize() throws {
+  @Test
+  @MainActor
+  func vmFlockPreventsConcurrentLockDeleteAndResize() throws {
     let (tempDir, store) = makeTempStore()
     defer { try? FileManager.default.removeItem(at: tempDir) }
 
@@ -246,16 +248,33 @@ struct VMStoreAndDiskTests {
     config.diskSizeGiB = 10
     let created = try store.create(config)
 
+    let manager = VMManager(store: store)
+    let runtime = try #require(manager.vm(for: created.id))
+    #expect(!store.isLocked(id: created.id))
+    #expect(!runtime.isLockedExternally)
+    #expect(!runtime.isBusy)
+
     let lock = try store.acquireLock(for: created.id)
     defer { lock.release() }
 
-    // Lock file must have strict 0600 permissions.
+    // Lock file must have strict 0600 permissions and probe as locked.
     let attrs = try FileManager.default.attributesOfItem(
       atPath: store.lockURL(for: created.id).path
     )
     #expect((attrs[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+    #expect(store.isLocked(id: created.id))
+    manager.refreshExternalStates()
+    #expect(runtime.isLockedExternally)
+    #expect(runtime.isBusy)
+    #expect(runtime.makeInfo().runningExternally)
 
-    // Second acquire, delete, and disk resize all fail while locked.
+    // Hardware edits, second acquire, delete, and disk resize all fail while
+    // locked externally.
+    var modified = runtime.config
+    modified.cpuCount = max(1, modified.cpuCount == 1 ? 2 : 1)
+    #expect(throws: VetroError.self) {
+      try runtime.updateConfig(modified)
+    }
     #expect(throws: VetroError.self) {
       _ = try store.acquireLock(for: created.id)
     }
@@ -269,8 +288,12 @@ struct VMStoreAndDiskTests {
       )
     }
 
-    // Releasing the lock allows both resize and delete cleanly.
+    // Releasing the lock clears external state and allows resize and delete.
     lock.release()
+    #expect(!store.isLocked(id: created.id))
+    manager.refreshExternalStates()
+    #expect(!runtime.isLockedExternally)
+    #expect(!runtime.isBusy)
     try DiskImage.resize(at: store.diskURL(for: created.id), newSizeGiB: 12)
     try store.delete(id: created.id)
   }

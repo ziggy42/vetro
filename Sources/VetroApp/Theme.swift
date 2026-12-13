@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import VetroCore
 
 /// Shared Optical Glass design tokens, formatters, and native panel helpers.
@@ -47,6 +48,11 @@ enum VetroTheme {
     )
   }
 
+  static let installerImageTypes: [UTType] = {
+    let types = ["iso", "img"].compactMap { UTType(filenameExtension: $0) }
+    return types.isEmpty ? [.diskImage] : types
+  }()
+
   /// Copies plain text to the system pasteboard.
   @MainActor
   static func copyToPasteboard(_ value: String) {
@@ -86,7 +92,7 @@ extension VMSecurityConfig {
   /// Concise summary displayed in collapsed Security disclosure headers.
   var summaryText: String {
     if self == .default {
-      return "Isolated by default"
+      return "Private by default"
     }
     var parts = hostSharingLabels
     if networkMode.isIsolated {
@@ -113,9 +119,14 @@ extension Binding where Value == Bool {
 /// Compact lifecycle dot (or mini spinner while transitioning).
 struct StatusDot: View {
   let state: VMState
+  var isLockedExternally: Bool = false
 
   var body: some View {
-    if state.isTransitioning {
+    if isLockedExternally && !state.isActive {
+      Circle()
+        .fill(Color.green)
+        .frame(width: 7, height: 7)
+    } else if state.isTransitioning {
       ProgressView()
         .controlSize(.mini)
         .scaleEffect(0.68)
@@ -131,11 +142,18 @@ struct StatusDot: View {
 /// Frosted status indicator capsule displayed in settings.
 struct StatusCapsule: View {
   let state: VMState
+  var isLockedExternally: Bool = false
+
+  private var labelText: String {
+    isLockedExternally && !state.isActive
+      ? "Running in CLI"
+      : state.displayName
+  }
 
   var body: some View {
     HStack(spacing: 5) {
-      StatusDot(state: state)
-      Text(state.displayName)
+      StatusDot(state: state, isLockedExternally: isLockedExternally)
+      Text(labelText)
         .font(.system(size: 11, weight: .semibold))
     }
     .padding(.horizontal, 9)

@@ -1,5 +1,4 @@
 import SwiftUI
-import UniformTypeIdentifiers
 import VetroCore
 
 /// Sheet wizard for creating and launching a new virtual machine.
@@ -22,12 +21,6 @@ struct NewVMSheet: View {
   @State private var security: VMSecurityConfig = .default
   @State private var errorMessage: String?
   @State private var autoSuggestedName: String?
-
-  private static let installerImageTypes: [UTType] = {
-    let extensions = ["iso", "img"]
-    let types = extensions.compactMap { UTType(filenameExtension: $0) }
-    return types.isEmpty ? [.diskImage] : types
-  }()
 
   init(
     manager: VMManager,
@@ -121,7 +114,7 @@ struct NewVMSheet: View {
     .frame(width: 480, height: 500)
     .fileImporter(
       isPresented: $showISOImporter,
-      allowedContentTypes: Self.installerImageTypes
+      allowedContentTypes: VetroTheme.installerImageTypes
     ) { result in
       switch result {
       case .success(let url):
@@ -169,6 +162,7 @@ struct NewVMSheet: View {
           .foregroundStyle(.secondary)
       }
       .buttonStyle(.plain)
+      .accessibilityLabel("Clear")
       .help("Clear installer image")
     }
   }
