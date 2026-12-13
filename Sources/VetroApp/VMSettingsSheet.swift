@@ -12,6 +12,7 @@ struct VMSettingsSheet: View {
 
   @State private var draft: VMConfig
   @State private var diskUsage: (logical: Int64, allocated: Int64)?
+  @State private var isISOMissing = false
   @State private var showISOImporter = false
   @State private var errorMessage: String?
 
@@ -58,7 +59,9 @@ struct VMSettingsSheet: View {
           disabled: isLocked
         )
 
-        SecuritySectionView(security: $draft.security, disabled: isLocked)
+        SharingSectionView(security: $draft.security, disabled: isLocked)
+
+        NetworkAudioSectionView(security: $draft.security, disabled: isLocked)
 
         Section(
           content: {
@@ -149,6 +152,13 @@ struct VMSettingsSheet: View {
       vm.refreshExternalLockState()
       diskUsage = vm.diskUsageBytes()
     }
+    .task(id: draft.isoPath) {
+      if let path = draft.isoPath, !path.isEmpty {
+        isISOMissing = !FileManager.default.fileExists(atPath: path)
+      } else {
+        isISOMissing = false
+      }
+    }
     .task(id: vm.state) {
       await vm.refreshIPAddress()
       guard vm.state == .running || vm.state == .paused else { return }
@@ -185,6 +195,12 @@ struct VMSettingsSheet: View {
               .font(.caption)
               .lineLimit(1)
               .truncationMode(.middle)
+            if isISOMissing {
+              Text("(missing)")
+                .font(.caption)
+                .foregroundStyle(.orange)
+                .fixedSize()
+            }
             Button("Change…") {
               errorMessage = nil
               showISOImporter = true

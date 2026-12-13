@@ -156,6 +156,44 @@ public final class VMStore: Sendable {
     try resolve(identifier, in: configs, id: \.id, name: \.name, emoji: \.emoji)
   }
 
+  /// Returns a case-insensitively unique VM name based on `base` (e.g.
+  /// `"Ubuntu 2"` if `"Ubuntu"` is already present in `existing`).
+  public static func uniqueName(base: String, existing: [String]) -> String {
+    let trimmed = base.trimmingCharacters(in: .whitespacesAndNewlines)
+    let root = trimmed.isEmpty ? "Linux" : trimmed
+    let used = Set(
+      existing.map {
+        $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      }
+    )
+    let cappedRoot = String(root.prefix(SecurityValidator.maxVMNameLength))
+    if !used.contains(cappedRoot.lowercased()) { return cappedRoot }
+
+    var suffix = 2
+    while true {
+      let tag = " \(suffix)"
+      let prefixLen = max(1, SecurityValidator.maxVMNameLength - tag.count)
+      let candidate = String(root.prefix(prefixLen)) + tag
+      if !used.contains(candidate.lowercased()) { return candidate }
+      suffix += 1
+    }
+  }
+
+  /// Ensures `name` does not collide (case-insensitively) with another stored
+  /// VM, ignoring the VM with `excluding` ID when renaming.
+  public func ensureUniqueName(
+    _ name: String,
+    excluding id: UUID? = nil
+  ) throws {
+    let lowered = name.lowercased()
+    let existing = try loadAll()
+    if existing.contains(where: {
+      $0.id != id && $0.name.lowercased() == lowered
+    }) {
+      throw VetroError.validation("A machine named '\(name)' already exists.")
+    }
+  }
+
   public func ensureDirectories() throws {
     try ensurePrivateDirectory(at: baseDirectory)
     try ensurePrivateDirectory(at: vmsDirectory)
@@ -208,6 +246,7 @@ public final class VMStore: Sendable {
 
     var config = input
     config.name = try SecurityValidator.validateVMName(config.name)
+    try ensureUniqueName(config.name)
     config.emoji = try SecurityValidator.validateEmoji(config.emoji)
     config.createdAt = truncSec(config.createdAt)
     config.lastStartedAt = config.lastStartedAt.map(truncSec)

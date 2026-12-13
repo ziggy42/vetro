@@ -30,6 +30,10 @@ public final class VMRuntime: NSObject, Identifiable {
     config.isoPath.map { URL(fileURLWithPath: $0).lastPathComponent }
   }
 
+  public var isISOMissing: Bool {
+    config.isoPath.map { !FileManager.default.fileExists(atPath: $0) } ?? false
+  }
+
   public func refreshExternalLockState() {
     isLockedExternally = !state.isActive && store.isLocked(id: id)
   }
@@ -261,6 +265,7 @@ public final class VMRuntime: NSObject, Identifiable {
     }
     var normalized = updated
     normalized.name = try SecurityValidator.validateVMName(updated.name)
+    try store.ensureUniqueName(normalized.name, excluding: id)
     normalized.emoji = try SecurityValidator.validateEmoji(updated.emoji)
     let isoChanged = normalized.isoPath != config.isoPath
     try SecurityValidator.validateConfig(normalized, validateISO: isoChanged)

@@ -495,6 +495,41 @@ private final class FullScreenToolbarDelegateProxy: NSObject, NSWindowDelegate {
   }
 }
 
+/// Lightweight KVO-free accessor for the Manager window ensuring seamless
+/// canvas background and zero titlebar separator in Windowed and Full Screen.
+private struct ManagerWindowAccessor: NSViewRepresentable {
+  @MainActor
+  final class Coordinator {
+    var isDismantled = false
+  }
+
+  func makeCoordinator() -> Coordinator { Coordinator() }
+
+  func makeNSView(context: Context) -> NSView {
+    let view = NSView()
+    DispatchQueue.main.async {
+      configure(window: view.window, coordinator: context.coordinator)
+    }
+    return view
+  }
+
+  func updateNSView(_ nsView: NSView, context: Context) {
+    configure(window: nsView.window, coordinator: context.coordinator)
+  }
+
+  static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+    coordinator.isDismantled = true
+  }
+
+  @MainActor
+  private func configure(window: NSWindow?, coordinator: Coordinator) {
+    guard !coordinator.isDismantled, let window else { return }
+    window.isRestorable = false
+    window.backgroundColor = VetroTheme.canvasNSColor
+    window.titlebarSeparatorStyle = .none
+  }
+}
+
 /// Minimal Console-only NSViewRepresentable installing Full Screen toolbar
 /// auto-hide behavior and clean teardown guarding against late attachment.
 private struct ConsoleWindowAccessor: NSViewRepresentable {
@@ -786,6 +821,7 @@ struct ManagerWindowView: View {
         coordinator.newMachineRequest = NewMachineRequest(initialISOURL: url)
       }
     )
+    .background(ManagerWindowAccessor())
     .onChange(of: manager.vms.map(\.id)) { _, ids in
       if let id = coordinator.selectedVMID, !ids.contains(id) {
         coordinator.selectedVMID = nil

@@ -83,9 +83,40 @@ struct IPCAndCLITests {
     #expect(infoByID.ok)
     #expect(infoByID.vm?.name == "Agent Box")
 
+    // Update VM over IPC (`vetro set`).
+    let updateParams = UpdateVMParams(
+      name: "Agent Box 2",
+      ejectISO: true,
+      clipboardSharing: true,
+      networkMode: .nat,
+      audioOutputEnabled: false
+    )
+    let updateResp = try await Task.detached {
+      try client.send(
+        IPCRequest(
+          command: .update,
+          identifier: "Agent Box",
+          update: updateParams
+        )
+      )
+    }.value
+    #expect(updateResp.ok)
+    let updatedVM = try #require(updateResp.vm)
+    #expect(updatedVM.name == "Agent Box 2")
+    #expect(updatedVM.isoPath == nil)
+    #expect(updatedVM.clipboardSharing)
+    #expect(updatedVM.networkMode == .nat)
+    #expect(!updatedVM.audioOutputEnabled)
+
+    // Refresh over IPC succeeds immediately.
+    let refreshResp = try await Task.detached {
+      try client.send(IPCRequest(command: .refresh))
+    }.value
+    #expect(refreshResp.ok)
+
     // Delete over IPC.
     let deleteResp = try await Task.detached {
-      try client.send(IPCRequest(command: .delete, identifier: "Agent Box"))
+      try client.send(IPCRequest(command: .delete, identifier: "Agent Box 2"))
     }.value
     #expect(deleteResp.ok)
     #expect(manager.vms.isEmpty)
@@ -258,21 +289,25 @@ struct IPCAndCLITests {
     defer { try? FileManager.default.removeItem(at: dir) }
 
     let store = VMStore(baseDirectory: dir)
-    let manager = VMManager(store: store)
-    let first = try manager.createVM(VMConfig.makeDefault(name: "Box"))
-    let second = try manager.createVM(VMConfig.makeDefault(name: "Box"))
+    let first = VMRuntime(
+      config: VMConfig.makeDefault(name: "Box"), store: store)
+    let second = VMRuntime(
+      config: VMConfig.makeDefault(name: "Box"),
+      store: store
+    )
+    let list = [first, second]
 
     #expect(throws: VetroError.ambiguousVMName("Box")) {
-      _ = try VMStore.resolveVM(identifier: "Box", in: manager.vms)
+      _ = try VMStore.resolveVM(identifier: "Box", in: list)
     }
     let resolvedFirst = try VMStore.resolveVM(
       identifier: first.id.uuidString,
-      in: manager.vms
+      in: list
     )
     #expect(resolvedFirst.id == first.id)
     let resolvedSecond = try VMStore.resolveVM(
       identifier: second.id.uuidString,
-      in: manager.vms
+      in: list
     )
     #expect(resolvedSecond.id == second.id)
   }
@@ -320,7 +355,7 @@ struct IPCAndCLITests {
       try CLIParser.parse(["--help"])
         == CLIInvocation(command: .help, json: false)
     )
-    #expect(VetroVersion.current == "0.0.1")
+    #expect(VetroVersion.current == "0.0.2")
     #expect(
       try CLIParser.parse(["--version"])
         == CLIInvocation(command: .version, json: false)
@@ -725,7 +760,8 @@ struct IPCAndCLITests {
     #expect(sanitizer.sanitize(safeInput) == safeInput)
 
     // Strips OSC 52 (BEL and ST terminated), OSC 1337, DCS, APC, XTWINOPS,
-    // and ENQ even when split across arbitrary chunk boundaries.
+    // DSR (`\e[5n`, `\e[6n`, `\e[?6n`), DA (`\e[c`, `\e[>c`), and ENQ even
+    // when split across arbitrary chunk boundaries.
     let attackParts: [[UInt8]] = [
       Array("hi\u{05}".utf8),
       Array("\u{1B}]52;c;cHdu".utf8),
@@ -735,6 +771,8 @@ struct IPCAndCLITests {
       Array("\u{1B}P$q\"q\u{1B}\\".utf8),
       Array("\u{1B}_Gf=32;AAAA\u{1B}\\".utf8),
       Array("\u{1B}[21t".utf8),
+      Array("\u{1B}[5n\u{1B}[6".utf8),
+      Array("n\u{1B}[?6n\u{1B}[c\u{1B}[>c".utf8),
       Array("bye".utf8),
     ]
     var output: [UInt8] = []
@@ -755,5 +793,116 @@ struct IPCAndCLITests {
     #expect(
       String(decoding: sanitizer.sanitize(escC1Bypass), as: UTF8.self) == "AC"
     )
+  }
+
+  @Test func consoleEscapeDetectorHandlesTildeDotAndCtrlBracket() {
+    // Immediate ~. right after connecting detaches without leaking bytes.
+    var d1 = ConsoleEscapeDetector()
+    let r1 = d1.process(Array("~.".utf8))
+    #expect(r1.detached)
+    #expect(r1.forward.isEmpty)
+
+    // Mid-line tilde forwards untouched; Enter then split `~` + `.` detaches.
+    var d2 = ConsoleEscapeDetector()
+    let p1 = d2.process(Array("ls ~/foo\r".utf8))
+    #expect(!p1.detached)
+    #expect(String(decoding: p1.forward, as: UTF8.self) == "ls ~/foo\r")
+    let p2 = d2.process(Array("~".utf8))
+    #expect(!p2.detached)
+    #expect(p2.forward.isEmpty)
+    let p3 = d2.process(Array(".".utf8))
+    #expect(p3.detached)
+    #expect(p3.forward.isEmpty)
+
+    // `~~` sends one literal `~`; `~/` sends `~/`.
+    var d3 = ConsoleEscapeDetector()
+    let s1 = d3.process(Array("~~\r~/".utf8))
+    #expect(!s1.detached)
+    #expect(String(decoding: s1.forward, as: UTF8.self) == "~\r~/")
+
+    // Ctrl-] detaches anywhere, preserving preceding bytes.
+    var d4 = ConsoleEscapeDetector()
+    let c1 = d4.process([UInt8(ascii: "a"), 0x1D, UInt8(ascii: "b")])
+    #expect(c1.detached)
+    #expect(c1.forward == [UInt8(ascii: "a")])
+  }
+
+  @Test func cliParserSetAndAlignedTableFormatting() throws {
+    let parsed = try CLIParser.parse([
+      "set", "Ubuntu", "--name", "Linux", "--emoji", "🦊",
+      "--cpus", "4", "--memory", "6", "--disk", "60",
+      "--eject-iso", "--clipboard", "--offline", "--no-audio", "--mic",
+    ])
+    #expect(
+      parsed
+        == CLIInvocation(
+          command: .set(
+            identifier: "Ubuntu",
+            params: UpdateVMParams(
+              name: "Linux",
+              emoji: "🦊",
+              cpuCount: 4,
+              memoryGiB: 6,
+              diskSizeGiB: 60,
+              ejectISO: true,
+              clipboardSharing: true,
+              networkMode: NetworkMode.none,
+              audioOutputEnabled: false,
+              microphoneEnabled: true
+            )
+          ),
+          json: false
+        )
+    )
+
+    // Rejects missing options or conflicting toggles.
+    #expect(throws: CLIUsageError.self) {
+      _ = try CLIParser.parse(["set", "Ubuntu"])
+    }
+    #expect(throws: CLIUsageError.self) {
+      _ = try CLIParser.parse([
+        "set", "Ubuntu", "--iso", "/a.iso", "--eject-iso",
+      ])
+    }
+    #expect(throws: CLIUsageError.self) {
+      _ = try CLIParser.parse([
+        "set", "Ubuntu", "--clipboard", "--no-clipboard",
+      ])
+    }
+    #expect(throws: CLIUsageError.self) {
+      _ = try CLIParser.parse(["set", "Ubuntu", "--offline", "--online"])
+    }
+
+    // 4-column space-aligned table with zero tabs and aligned emoji rows.
+    let id1 = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!
+    let id2 = UUID(uuidString: "22222222-3333-4444-5555-666666666666")!
+    let vms = [
+      VMInfo(
+        config: VMConfig(
+          id: id1, name: "Ubuntu", emoji: "🐧", cpuCount: 4, memoryGiB: 4),
+        state: .running,
+        ipAddress: "192.168.64.5"
+      ),
+      VMInfo(
+        config: VMConfig(
+          id: id2, name: "Server", emoji: "🖥️", cpuCount: 2, memoryGiB: 2),
+        state: .running,
+        runningExternally: true
+      ),
+    ]
+    let table = CLIParser.formatTable(vms)
+    #expect(!table.contains("\t"))
+    let lines = table.split(separator: "\n").map(String.init)
+    #expect(lines.count == 3)
+    #expect(lines[0].hasPrefix("NAME"))
+    #expect(lines[0].contains("IP ADDRESS"))
+    // Verify visual column start of ID is identical on every row.
+    let tokens = ["ID", id1.uuidString, id2.uuidString]
+    let idOffsets = zip(lines, tokens).map { line, tok -> Int in
+      let range = line.range(of: tok)!
+      return CLIParser.displayWidth(String(line[..<range.lowerBound]))
+    }
+    #expect(idOffsets[0] == idOffsets[1])
+    #expect(idOffsets[1] == idOffsets[2])
   }
 }

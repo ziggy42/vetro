@@ -3,8 +3,9 @@ import Foundation
 /// Stateful streaming sanitizer for untrusted guest serial console output.
 ///
 /// Strips dangerous terminal escape sequences (OSC 52/1337, DCS, APC, PM, SOS,
-/// CSI XTWINOPS `...t`, DECID, and ENQ) across chunk boundaries while
-/// preserving valid UTF-8 and standard SGR/cursor/screen CSI sequences.
+/// CSI XTWINOPS `...t`, CSI DSR `...n`, CSI DA `...c`, DECID, and ENQ) across
+/// chunk boundaries while preserving valid UTF-8 and standard SGR/cursor/screen
+/// CSI sequences.
 public struct TerminalOutputSanitizer: Sendable {
   private static let maxCSIBufferBytes = 64
   private static let maxSkippedStringBytes = 64 * 1_024
@@ -105,7 +106,9 @@ public struct TerminalOutputSanitizer: Sendable {
       }
     case 0x40...0x7E:
       state = .normal
-      if byte == 0x74 { return }  // Drop XTWINOPS (`CSI ... t`)
+      // Drop XTWINOPS (`...t`), DSR (`...n`, prevents CPR replies like `^[[39;1R`),
+      // and Device Attributes (`...c`).
+      if byte == 0x74 || byte == 0x6E || byte == 0x63 { return }
       out.append(contentsOf: [0x1B, 0x5B])
       out.append(contentsOf: buffer)
       out.append(byte)
@@ -131,5 +134,56 @@ public struct TerminalOutputSanitizer: Sendable {
     state =
       terminated
       ? .normal : .skipString(sawEsc: byte == 0x1B, skipped: skipped + 1)
+  }
+}
+
+/// Stateful detector for interactive console detach sequences:
+/// OpenSSH-style `<Enter> ~ .` (or `~.` right after connecting) and `Ctrl-]`
+/// (`0x1D`). `~~` at line start forwards a single literal `~`.
+public struct ConsoleEscapeDetector: Sendable {
+  private enum State: Sendable {
+    case atLineStart
+    case normal
+    case afterTilde
+  }
+
+  private var state: State = .atLineStart
+
+  public init() {}
+
+  public mutating func process(
+    _ input: some Sequence<UInt8>
+  ) -> (forward: [UInt8], detached: Bool) {
+    var out: [UInt8] = []
+    for byte in input {
+      switch state {
+      case .normal:
+        if byte == 0x1D { return (out, true) }
+        out.append(byte)
+        if byte == 0x0D || byte == 0x0A { state = .atLineStart }
+      case .atLineStart:
+        if byte == 0x1D { return (out, true) }
+        if byte == 0x7E {
+          state = .afterTilde
+        } else {
+          out.append(byte)
+          state = (byte == 0x0D || byte == 0x0A) ? .atLineStart : .normal
+        }
+      case .afterTilde:
+        if byte == 0x2E || byte == 0x1D {
+          state = .normal
+          return (out, true)
+        }
+        if byte == 0x7E {
+          out.append(0x7E)
+          state = .normal
+        } else {
+          out.append(0x7E)
+          out.append(byte)
+          state = (byte == 0x0D || byte == 0x0A) ? .atLineStart : .normal
+        }
+      }
+    }
+    return (out, false)
   }
 }

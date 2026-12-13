@@ -31,11 +31,16 @@ struct NewVMSheet: View {
     self.initialISOPath = initialISOPath
     self.onCreated = onCreated
     let base = VMConfig.makeDefault()
-    _name = State(initialValue: base.name)
+    let initialName = VMStore.uniqueName(
+      base: base.name,
+      existing: manager.vms.map(\.config.name)
+    )
+    _name = State(initialValue: initialName)
     _emoji = State(initialValue: base.emoji)
     _cpuCount = State(initialValue: base.cpuCount)
     _memoryGiB = State(initialValue: base.memoryGiB)
     _diskSizeGiB = State(initialValue: base.diskSizeGiB)
+    _autoSuggestedName = State(initialValue: initialName)
   }
 
   var body: some View {
@@ -88,7 +93,9 @@ struct NewVMSheet: View {
           diskSizeGiB: $diskSizeGiB
         )
 
-        SecuritySectionView(security: $security, collapsible: true)
+        SharingSectionView(security: $security)
+
+        NetworkAudioSectionView(security: $security)
       }
       .formStyle(.grouped)
 
@@ -111,7 +118,7 @@ struct NewVMSheet: View {
       .padding(.horizontal, 20)
       .padding(.vertical, 12)
     }
-    .frame(width: 480, height: 500)
+    .frame(width: 480, height: 540)
     .fileImporter(
       isPresented: $showISOImporter,
       allowedContentTypes: VetroTheme.installerImageTypes
@@ -178,13 +185,17 @@ struct NewVMSheet: View {
       selectedISOSizeText = fileSize.map {
         VetroTheme.formatBytes(Int64($0))
       }
-      let canSuggest = name == "Ubuntu Desktop" || name == autoSuggestedName
+      let canSuggest = name == autoSuggestedName
       if canSuggest,
         let suggestion = Self.suggestIdentity(for: validated.lastPathComponent)
       {
-        name = suggestion.name
+        let unique = VMStore.uniqueName(
+          base: suggestion.name,
+          existing: manager.vms.map(\.config.name)
+        )
+        name = unique
         emoji = suggestion.emoji
-        autoSuggestedName = suggestion.name
+        autoSuggestedName = unique
       }
     } catch {
       isoError = error.localizedDescription

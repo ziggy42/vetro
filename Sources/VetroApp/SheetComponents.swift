@@ -272,46 +272,30 @@ struct HardwareSectionView: View {
   }
 }
 
-/// Native macOS grouped Form section for Security & host-guest sharing.
-struct SecuritySectionView: View {
+/// Native macOS grouped Form section for host-guest Clipboard & Shared Folders.
+struct SharingSectionView: View {
   @Binding var security: VMSecurityConfig
   var disabled: Bool = false
-  var collapsible: Bool = false
 
-  @State private var isExpanded = false
   @State private var showFolderImporter = false
   @State private var folderError: String?
 
   var body: some View {
-    Group {
-      if collapsible {
-        Section {
-          DisclosureGroup(isExpanded: $isExpanded) {
-            securityControls
-          } label: {
-            HStack(spacing: 8) {
-              Text("Security")
-                .font(.body.weight(.medium))
-              Spacer(minLength: 8)
-              Text(security.summaryText)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            }
-            .contentShape(Rectangle())
-          }
-        } footer: {
-          folderErrorFooter
+    Section {
+      Toggle(isOn: $security.clipboardSharing) {
+        Text("Clipboard Sharing")
+        if security.clipboardSharing {
+          Text("Requires spice-vdagent installed inside the machine.")
         }
-      } else {
-        Section {
-          securityControls
-        } header: {
-          Text("Security")
-        } footer: {
-          folderErrorFooter
-        }
+      }
+
+      sharedFoldersContent
+    } header: {
+      Text("Sharing")
+    } footer: {
+      if let folderError {
+        Label(folderError, systemImage: "exclamationmark.triangle.fill")
+          .foregroundStyle(.red)
       }
     }
     .disabled(disabled)
@@ -321,50 +305,6 @@ struct SecuritySectionView: View {
     ) { result in
       handleFolderSelection(result)
     }
-  }
-
-  @ViewBuilder
-  private var folderErrorFooter: some View {
-    if let folderError {
-      Label(folderError, systemImage: "exclamationmark.triangle.fill")
-        .foregroundStyle(.red)
-    }
-  }
-
-  @ViewBuilder
-  private var securityControls: some View {
-    Toggle(isOn: $security.clipboardSharing) {
-      Text("Clipboard Sharing")
-      if security.clipboardSharing {
-        Text("Requires spice-vdagent installed inside the machine.")
-      }
-    }
-
-    sharedFoldersContent
-
-    LabeledContent(
-      content: {
-        Picker("Network", selection: $security.networkMode) {
-          ForEach(NetworkMode.allCases, id: \.self) { mode in
-            Text(mode.isIsolated ? "Isolated" : "Shared").tag(mode)
-          }
-        }
-        .labelsHidden()
-        .pickerStyle(.segmented)
-        .frame(width: 152)
-      },
-      label: {
-        Text("Network")
-        Text(
-          security.networkMode.isIsolated
-            ? "No network access."
-            : "Shares your Mac's internet."
-        )
-      }
-    )
-
-    Toggle("Audio Output", isOn: $security.audioOutputEnabled)
-    Toggle("Microphone Input", isOn: $security.microphoneEnabled)
   }
 
   @ViewBuilder
@@ -479,5 +419,40 @@ struct SecuritySectionView: View {
     } catch {
       folderError = error.localizedDescription
     }
+  }
+}
+
+/// Native macOS grouped Form section for Network and Audio devices.
+struct NetworkAudioSectionView: View {
+  @Binding var security: VMSecurityConfig
+  var disabled: Bool = false
+
+  var body: some View {
+    Section("Network & Audio") {
+      LabeledContent(
+        content: {
+          Picker("Network", selection: $security.networkMode) {
+            ForEach(NetworkMode.allCases, id: \.self) { mode in
+              Text(mode.isIsolated ? "Isolated" : "Shared").tag(mode)
+            }
+          }
+          .labelsHidden()
+          .pickerStyle(.segmented)
+          .frame(width: 152)
+        },
+        label: {
+          Text("Network")
+          Text(
+            security.networkMode.isIsolated
+              ? "No network access."
+              : "Shares your Mac's internet."
+          )
+        }
+      )
+
+      Toggle("Audio Output", isOn: $security.audioOutputEnabled)
+      Toggle("Microphone Input", isOn: $security.microphoneEnabled)
+    }
+    .disabled(disabled)
   }
 }

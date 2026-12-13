@@ -36,31 +36,21 @@ struct OpticalGlassTileView: View {
       height: rearOffset.height - frontOffset.height
     )
 
-    ZStack {
-      // 0. Whisper-soft ambient studio glow suspending the glass in light.
-      RadialGradient(
-        colors: [
-          isDark
-            ? VetroTheme.rgb(0.22, 0.74, 0.97, 0.09)
-            : VetroTheme.rgb(0.055, 0.647, 0.914, 0.045),
-          .clear,
-        ],
-        center: UnitPoint(
-          x: 0.5 + Double(px) * 0.06,
-          y: 0.48 + Double(py) * 0.05
-        ),
-        startRadius: 8,
-        endRadius: 122
-      )
-      .frame(width: 260, height: 184)
+    let glowRGB: (Double, Double, Double) =
+      isDark ? (0.22, 0.74, 0.97) : (0.055, 0.647, 0.914)
+    let glowPeak = isDark ? 0.085 : 0.04
+    let glowColor = { (fraction: Double) in
+      VetroTheme.rgb(glowRGB.0, glowRGB.1, glowRGB.2, glowPeak * fraction)
+    }
 
+    ZStack {
       // 1. Rear satin 16:10 pane (upper-left).
       rearPane(shape: shape, isDark: isDark)
         .offset(rearOffset)
 
       // 2. Soft elliptical caustic glow beneath the front crystal pane.
       Ellipse()
-        .fill(VetroTheme.rgb(0.22, 0.74, 0.97, isDark ? 0.24 : 0.14))
+        .fill(VetroTheme.rgb(0.22, 0.74, 0.97, isDark ? 0.20 : 0.14))
         .frame(width: 96, height: 26)
         .blur(radius: 16)
         .offset(
@@ -77,6 +67,7 @@ struct OpticalGlassTileView: View {
       )
       .offset(frontOffset)
     }
+    .frame(width: 340, height: 260)
     .rotation3DEffect(
       .degrees(Double(-py) * 4.0),
       axis: (x: 1, y: 0, z: 0),
@@ -87,6 +78,26 @@ struct OpticalGlassTileView: View {
       axis: (x: 0, y: 1, z: 0),
       perspective: 0.45
     )
+    .background {
+      // Whisper-soft ambient studio glow outside the 3D layer so it feathers
+      // invisibly to 0.000 alpha well before any edge.
+      RadialGradient(
+        stops: [
+          .init(color: glowColor(1.0), location: 0.0),
+          .init(color: glowColor(0.45), location: 0.35),
+          .init(color: glowColor(0.10), location: 0.70),
+          .init(color: glowColor(0.0), location: 1.0),
+        ],
+        center: UnitPoint(
+          x: 0.5 + Double(px) * 0.03,
+          y: 0.48 + Double(py) * 0.03
+        ),
+        startRadius: 0,
+        endRadius: 112
+      )
+      .frame(width: 360, height: 280)
+      .allowsHitTesting(false)
+    }
     .frame(width: 264, height: 186)
     .accessibilityHidden(true)
   }

@@ -39,8 +39,8 @@ Vetro's aesthetic draws from precision optics (Leica, Braun, blown glass) and mo
 Vetro follows standard multi-window macOS conventions (with `tabbingMode = .disallowed` across all windows and zero menu bar icon clutter):
 
 ### A. Manager Window — Seamless Borderless Canvas
-- Compact default (`480 × 380 pt`, freely resizable) with **zero toolbar hairline** (`.windowToolbarStyle(.unified(showsTitle: false))`, `.toolbar(removing: .title)`, `.toolbarBackgroundVisibility(.hidden, for: .windowToolbar)`, `.containerBackground(VetroTheme.canvasBackground, for: .window)`, while `.navigationTitle("Vetro")` populates the Window menu and Mission Control).
-- **Right**: Accent-blue **`+ New Machine`** (`⌘N`) capsule with `.sharedBackgroundVisibility(.hidden)` on macOS 26+ (zero double-platter).
+- Compact default (`480 × 380 pt`, freely resizable) with **zero toolbar hairline** and seamless Windowed + Full Screen canvas blend: `.windowToolbarStyle(.unified(showsTitle: false))`, `.toolbar(removing: .title)`, `.toolbarBackground(VetroTheme.canvasBackground, for: .windowToolbar)`, `.toolbarBackgroundVisibility(.visible, for: .windowToolbar)`, `.scrollEdgeEffectStyle(.none, for: .top)`, `.containerBackground(VetroTheme.canvasBackground, for: .window)`, and a lightweight KVO-free `ManagerWindowAccessor` (`window.backgroundColor = VetroTheme.canvasNSColor`, `window.titlebarSeparatorStyle = .none`, `window.isRestorable = false`), while `.navigationTitle("Vetro")` populates the Window menu and Mission Control.
+- **Right**: Accent-blue **`+ New Machine`** (`⌘N`) capsule with `.sharedBackgroundVisibility(.hidden)` (zero double-platter) and `.padding(.trailing, 8)` to balance the left traffic lights.
 - **Keyboard-first navigation & silent `.iso`/`.img` drop**: Single-click or `↑`/`↓` selects a row with a refined `1.25 pt` inset accent ring (double-click or `Return` starts/opens, `▶ Start` / `Open` fires on one click, `⌘,` opens Settings, `⌘⌫` requests Delete, `Esc` clears selection); dragging an `.iso`/`.img` file over the window reveals an inset `12 pt` Optical Glass accent halo and opens `NewVMSheet` pre-validated with auto-suggested OS name & emoji (**zero** resting chrome).
 - Closing the Manager window keeps running machines alive silently in the Dock; clicking the Dock icon or choosing `Window → Show Machines` (`⌘0`) brings the Manager back immediately.
 
@@ -67,7 +67,7 @@ Rows live inside a centered readable column (`maxWidth: 640 pt`, zero toolbar ha
 | --- | --- | --- |
 | **VM List Row Pill** | `12 pt` | `64 pt` height, transparent at rest; subtle hover pill, `1.25 pt` keyboard selection ring, or emerald/amber active wash |
 | **Optical Glass Squircle** | `10–12 pt` | `38 × 38 pt` icon container on every row (illuminated rim when active) and `48 × 48 pt` sheet emoji picker |
-| **Grouped Sheet Well** | `12 pt` | Native macOS `.formStyle(.grouped)` inside `480 × 500 pt` (`NewVMSheet`, collapsed `Security`) and `480 × 640 pt` (`VMSettingsSheet`, `Details` above the fold) with plain section headers and zero-jargon `Shared` / `Isolated` networking |
+| **Grouped Sheet Well** | `12 pt` | Flat native macOS `.formStyle(.grouped)` sections (`Identity`, `Installer Image` in New Machine, `Hardware`, `Sharing`, `Network & Audio`, and `Details` in Settings — zero `DisclosureGroup`, restoring native inset row dividers between every item and zero summary filler text) inside `480 × 540 pt` (`NewVMSheet`) and `480 × 640 pt` (`VMSettingsSheet`), with plain section headers and zero-jargon `Shared` / `Isolated` networking |
 
 Each row stays strictly **2 lines**:
 - **Line 1**: `38 × 38 pt` Optical Glass squircle + VM Name + fixed `74 × 26 pt` App-Store tinted-to-solid hover `▶ Start` / solid `Open` capsule & circular `⋯`.

@@ -61,7 +61,7 @@ struct VMStoreAndDiskTests {
       URL(fileURLWithPath: "/Applications/Vetro.app/Contents/Helpers/vetro"),
       URL(fileURLWithPath: "/usr/local/bin/vetro"),
       URL(
-        fileURLWithPath: "/Volumes/Vetro 0.0.1/Vetro.app/Contents/MacOS/Vetro"),
+        fileURLWithPath: "/Volumes/Vetro 0.0.2/Vetro.app/Contents/MacOS/Vetro"),
       URL(fileURLWithPath: "/tmp/not-a-repo/build/vetro"),
     ]
     for bin in installedBinaries {
@@ -296,5 +296,57 @@ struct VMStoreAndDiskTests {
     #expect(!runtime.isBusy)
     try DiskImage.resize(at: store.diskURL(for: created.id), newSizeGiB: 12)
     try store.delete(id: created.id)
+  }
+
+  @Test
+  @MainActor
+  func uniqueVMNamesEnforcedOnCreateAndRename() throws {
+    let (tempDir, store) = makeTempStore()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    #expect(VMStore.uniqueName(base: "Ubuntu", existing: []) == "Ubuntu")
+    #expect(
+      VMStore.uniqueName(base: "Ubuntu", existing: ["ubuntu", "Ubuntu 2"])
+        == "Ubuntu 3"
+    )
+
+    let manager = VMManager(store: store)
+    let first = try manager.createVM(VMConfig.makeDefault(name: "Ubuntu"))
+    let second = try manager.createVM(VMConfig.makeDefault(name: "Debian"))
+
+    // Duplicate name on create (case-insensitive, trimmed) is rejected.
+    #expect(throws: VetroError.self) {
+      _ = try manager.createVM(VMConfig.makeDefault(name: "  ubuntu  "))
+    }
+
+    // Renaming second VM to collide with first VM is rejected.
+    var collide = second.config
+    collide.name = "UBUNTU"
+    #expect(throws: VetroError.self) {
+      try manager.updateVM(collide)
+    }
+
+    // Case-only self-rename succeeds.
+    var selfRename = first.config
+    selfRename.name = "ubuntu"
+    try manager.updateVM(selfRename)
+    #expect(first.config.name == "ubuntu")
+  }
+
+  @Test func vmInfoFlagsMissingISO() throws {
+    let (tempDir, store) = makeTempStore()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    try store.ensureDirectories()
+
+    let isoURL = tempDir.appendingPathComponent("linux-arm64.iso")
+    try Data(repeating: 0, count: 64).write(to: isoURL)
+
+    let cfg = try store.create(
+      VMConfig.makeDefault(name: "ISO Check", isoPath: isoURL.path)
+    )
+    #expect(!VMInfo(config: cfg, state: .stopped).isoMissing)
+
+    try FileManager.default.removeItem(at: isoURL)
+    #expect(VMInfo(config: cfg, state: .stopped).isoMissing)
   }
 }

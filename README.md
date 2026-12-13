@@ -14,9 +14,9 @@ third-party dependencies.** Requires an **Apple Silicon Mac (`arm64`)** running
 - **Native & lightweight**: Pure Swift targeting Apple's
   `Virtualization.framework` directly — no Electron, no QEMU, no background
   daemons, and zero external SwiftPM packages.
-- **Private by default**: Every new machine starts locked down —
-  clipboard sharing OFF, shared folders OFF, microphone OFF, and explicit
-  offline/isolated mode that omits the virtual NIC completely.
+- **Minimal host exposure**: Every new machine starts with clipboard sharing
+  OFF, shared folders OFF, microphone OFF, and an optional offline mode that
+  omits the virtual NIC completely.
 - **Calm macOS UX**: Compact Optical Glass Manager window with drag-and-drop
   `.iso`/`.img` creation, dedicated per-VM Console windows with edge-to-edge
   Full Screen, and a native Dock right-click menu (zero menu bar clutter,
@@ -79,8 +79,8 @@ brew uninstall --cask --zap vetro
 Download the latest release from
 [GitHub Releases](https://github.com/ziggy42/vetro/releases/latest):
 
-- `Vetro-0.0.1-arm64.dmg` — Drag `Vetro.app` into `/Applications`
-- `Vetro-0.0.1-arm64.zip` — Zipped `Vetro.app` bundle for scripts / `curl`
+- `Vetro-0.0.2-arm64.dmg` — Drag `Vetro.app` into `/Applications`
+- `Vetro-0.0.2-arm64.zip` — Zipped `Vetro.app` bundle for scripts / `curl`
 - `SHA256SUMS.txt` — Verify downloads with `shasum -a 256 -c SHA256SUMS.txt`
 
 Clear quarantine once after moving `Vetro.app` to `/Applications`:
@@ -111,7 +111,7 @@ This builds and locally signs `./build/Vetro.app` (with `vetro` embedded) and
 `./build/vetro` with no quarantine attribute. Copy `./build/Vetro.app` to
 `/Applications` or launch it directly with `open ./build/Vetro.app`.
 
-## Defaults & Isolation
+## Defaults
 
 Every new VM starts with minimal host exposure:
 
@@ -129,8 +129,8 @@ Every new VM starts with minimal host exposure:
 
 The `vetro` CLI works interactively and with `--json` for scripts and AI
 agents. When `Vetro.app` is running, commands control live GUI machines over
-local Unix-socket IPC; `vetro run` also supports standalone headless execution
-without `Vetro.app` open.
+local Unix-socket IPC; `vetro run` runs a machine directly in your terminal
+over serial (no GUI).
 
 ```bash
 vetro --version
@@ -138,9 +138,14 @@ vetro list [--json]
 vetro info <name|emoji|id> [--json]
 vetro create "Ubuntu" --iso /path/to/ubuntu-arm64.iso [--emoji 🐧] \
   [--cpus 4] [--memory 4] [--disk 40] [--offline] [--clipboard] [--json]
-vetro start <name|emoji|id> [--json]     # starts inside running Vetro.app
-vetro run <name|emoji|id> [--headless]   # standalone runner (hvc0 console on TTY; Ctrl-] to stop)
-vetro shell <name|emoji|id>              # native terminal shell (Ctrl-] to detach)
+vetro set <name|emoji|id> [--name <name>] [--emoji <emoji>] \
+  [--cpus <n>] [--memory <gb>] [--disk <gb>] \
+  [--iso <path> | --eject-iso] \
+  [--clipboard | --no-clipboard] [--online | --offline] \
+  [--audio | --no-audio] [--mic | --no-mic] [--json]
+vetro start <name|emoji|id> [--json]     # start in Vetro.app (GUI)
+vetro run <name|emoji|id> [--headless]   # run in this terminal (serial, no GUI; ~. or Ctrl-] to stop; --headless omits GPU)
+vetro shell <name|emoji|id>              # attach terminal to running VM's hvc0 console (~. or Ctrl-] to detach)
 vetro pause <name|emoji|id> [--json]
 vetro resume <name|emoji|id> [--json]
 vetro stop <name|emoji|id> [--force] [--json]
@@ -178,8 +183,9 @@ Both `Vetro.app` and `vetro` resolve the runtime data directory in this order:
   sudo mount -t virtiofs vetro /mnt/vetro
   ```
 - **Native terminal shell (`vetro shell`)**: Connects over Virtio serial
-  (`hvc0`), even on offline/isolated VMs. On Ubuntu Desktop, enable the serial
-  login prompt once inside the guest:
+  (`hvc0`), even on offline/isolated VMs (press `Enter` then `~.` or `Ctrl-]`
+  to detach cleanly). On Ubuntu Desktop, enable the serial login prompt once
+  inside the guest:
   ```bash
   sudo systemctl enable --now serial-getty@hvc0
   ```

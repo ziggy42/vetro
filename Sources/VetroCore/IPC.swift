@@ -21,6 +21,7 @@ public struct VMInfo: Codable, Sendable, Equatable {
   public let memoryGiB: Int
   public let diskSizeGiB: Int
   public let isoPath: String?
+  public let isoMissing: Bool
   public let ipAddress: String?
   public let networkMode: NetworkMode
   public let clipboardSharing: Bool
@@ -45,6 +46,9 @@ public struct VMInfo: Codable, Sendable, Equatable {
     self.memoryGiB = config.memoryGiB
     self.diskSizeGiB = config.diskSizeGiB
     self.isoPath = config.isoPath
+    self.isoMissing =
+      config.isoPath.map { !FileManager.default.fileExists(atPath: $0) }
+      ?? false
     self.ipAddress = ipAddress
     self.networkMode = config.security.networkMode
     self.clipboardSharing = config.security.clipboardSharing
@@ -105,15 +109,94 @@ public struct CreateVMParams: Codable, Sendable, Equatable {
   }
 }
 
+/// Parameters for updating an existing VM over IPC or the CLI (`vetro set`).
+public struct UpdateVMParams: Codable, Sendable, Equatable {
+  public var name: String?
+  public var emoji: String?
+  public var cpuCount: Int?
+  public var memoryGiB: Int?
+  public var diskSizeGiB: Int?
+  public var isoPath: String?
+  public var ejectISO: Bool
+  public var clipboardSharing: Bool?
+  public var networkMode: NetworkMode?
+  public var audioOutputEnabled: Bool?
+  public var microphoneEnabled: Bool?
+
+  public init(
+    name: String? = nil,
+    emoji: String? = nil,
+    cpuCount: Int? = nil,
+    memoryGiB: Int? = nil,
+    diskSizeGiB: Int? = nil,
+    isoPath: String? = nil,
+    ejectISO: Bool = false,
+    clipboardSharing: Bool? = nil,
+    networkMode: NetworkMode? = nil,
+    audioOutputEnabled: Bool? = nil,
+    microphoneEnabled: Bool? = nil
+  ) {
+    self.name = name
+    self.emoji = emoji
+    self.cpuCount = cpuCount
+    self.memoryGiB = memoryGiB
+    self.diskSizeGiB = diskSizeGiB
+    self.isoPath = isoPath
+    self.ejectISO = ejectISO
+    self.clipboardSharing = clipboardSharing
+    self.networkMode = networkMode
+    self.audioOutputEnabled = audioOutputEnabled
+    self.microphoneEnabled = microphoneEnabled
+  }
+
+  public var isEmpty: Bool {
+    name == nil && emoji == nil && cpuCount == nil && memoryGiB == nil
+      && diskSizeGiB == nil && isoPath == nil && !ejectISO
+      && clipboardSharing == nil && networkMode == nil
+      && audioOutputEnabled == nil && microphoneEnabled == nil
+  }
+
+  public var isEjectISOOnly: Bool {
+    ejectISO && name == nil && emoji == nil && cpuCount == nil
+      && memoryGiB == nil && diskSizeGiB == nil && isoPath == nil
+      && clipboardSharing == nil && networkMode == nil
+      && audioOutputEnabled == nil && microphoneEnabled == nil
+  }
+
+  public func apply(to base: VMConfig) throws -> VMConfig {
+    var cfg = base
+    if let name { cfg.name = name }
+    if let emoji { cfg.emoji = emoji }
+    if let cpuCount { cfg.cpuCount = cpuCount }
+    if let memoryGiB { cfg.memoryGiB = memoryGiB }
+    if let diskSizeGiB { cfg.diskSizeGiB = diskSizeGiB }
+    if ejectISO {
+      cfg.isoPath = nil
+    } else if let isoPath {
+      cfg.isoPath = try SecurityValidator.validateISOPath(isoPath).path
+    }
+    if let clipboardSharing { cfg.security.clipboardSharing = clipboardSharing }
+    if let networkMode { cfg.security.networkMode = networkMode }
+    if let audioOutputEnabled {
+      cfg.security.audioOutputEnabled = audioOutputEnabled
+    }
+    if let microphoneEnabled {
+      cfg.security.microphoneEnabled = microphoneEnabled
+    }
+    return cfg
+  }
+}
+
 /// Supported IPC commands between `vetro` CLI and `Vetro.app`.
 public enum IPCCommand: String, Codable, Sendable {
-  case list, info, create, start, pause, resume, stop, forceStop, delete
-  case attachConsole
+  case list, info, create, update, start, pause, resume, stop, forceStop, delete
+  case attachConsole, refresh
 
   internal var isLifecycleMutation: Bool {
     switch self {
-    case .start, .pause, .resume, .stop, .forceStop, .delete, .create: true
-    case .list, .info, .attachConsole: false
+    case .start, .pause, .resume, .stop, .forceStop, .delete, .create, .update:
+      true
+    case .list, .info, .attachConsole, .refresh: false
     }
   }
 }
@@ -123,15 +206,18 @@ public struct IPCRequest: Codable, Sendable, Equatable {
   public let command: IPCCommand
   public let identifier: String?
   public let create: CreateVMParams?
+  public let update: UpdateVMParams?
 
   public init(
     command: IPCCommand,
     identifier: String? = nil,
-    create: CreateVMParams? = nil
+    create: CreateVMParams? = nil,
+    update: UpdateVMParams? = nil
   ) {
     self.command = command
     self.identifier = identifier
     self.create = create
+    self.update = update
   }
 }
 
@@ -577,6 +663,19 @@ public final class IPCServer: @unchecked Sendable {
         }
         let rt = try manager.createVM(try params.makeConfig())
         return okVM("Created \(rt.config.name)", rt)
+      case .update:
+        guard let params = request.update else {
+          return .failure("missing update parameters")
+        }
+        let rt = try resolve(request.identifier)
+        if params.isEjectISOOnly,
+          rt.state == .running || rt.state == .paused
+        {
+          try await rt.ejectISO()
+        } else {
+          try manager.updateVM(try params.apply(to: rt.config))
+        }
+        return okVM("Updated \(rt.config.name)", rt)
       case .start, .pause, .resume, .stop, .forceStop:
         let rt = try resolve(request.identifier)
         let prefix: String
@@ -605,6 +704,9 @@ public final class IPCServer: @unchecked Sendable {
         return IPCResponse(ok: true, message: "Deleted \(info.name)", vm: info)
       case .attachConsole:
         return .failure("attachConsole requires a streaming connection")
+      case .refresh:
+        manager.refreshExternalStates()
+        return IPCResponse(ok: true, message: "Refreshed")
       }
     } catch {
       return .failure(error.localizedDescription)

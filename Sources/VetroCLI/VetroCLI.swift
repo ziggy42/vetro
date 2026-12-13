@@ -122,6 +122,34 @@ struct VetroCLI {
         json: json
       )
 
+    case .set(let id, var params):
+      if let rawISO = params.isoPath {
+        params.isoPath =
+          URL(
+            fileURLWithPath: (rawISO as NSString).expandingTildeInPath
+          ).standardizedFileURL.path
+      }
+      let vm: VMInfo
+      if let resp = try sendIfRunningChecked(
+        IPCRequest(command: .update, identifier: id, update: params),
+        via: client
+      ) {
+        vm = try unwrapVM(resp)
+      } else {
+        let cfg = try VMStore.resolveConfig(
+          identifier: id,
+          in: try store.loadAll()
+        )
+        let runtime = VMRuntime(config: cfg, store: store)
+        try runtime.updateConfig(try params.apply(to: cfg))
+        vm = runtime.makeInfo()
+      }
+      emit(
+        IPCResponse(ok: true, message: "Updated \(vm.name)", vm: vm),
+        text: "Updated \(vm.emoji) \(vm.name) (\(vm.id.uuidString))",
+        json: json
+      )
+
     case .start(let id):
       try control(
         .start,
@@ -235,12 +263,13 @@ struct VetroCLI {
   }
 
   /// Bridges stdin/stdout to a serial console FD with `TerminalOutputSanitizer`
-  /// until EOF or `Ctrl-]` (`0x1D`). Returns `true` if the user pressed `Ctrl-]`.
+  /// until EOF, `~.`, or `Ctrl-]` (`0x1D`). Returns `true` if detached by user.
   private static func bridgeSanitizedStream(
     fd sockFD: Int32,
     initialOutput: Data
   ) -> Bool {
     var sanitizer = TerminalOutputSanitizer()
+    var escapeDetector = ConsoleEscapeDetector()
     if !initialOutput.isEmpty {
       let safe = sanitizer.sanitize([UInt8](initialOutput))
       if !safe.isEmpty { _ = POSIXIO.writeAll(fd: STDOUT_FILENO, safe) }
@@ -288,11 +317,11 @@ struct VetroCLI {
           stdinClosed = true
           continue
         }
-        if let idx = buf[0..<n].firstIndex(of: 0x1D) {  // Ctrl-]
-          if idx > 0 { _ = POSIXIO.writeAll(fd: sockFD, buf[0..<idx]) }
-          return true
+        let (forward, detached) = escapeDetector.process(buf[0..<n])
+        if !forward.isEmpty && POSIXIO.writeAll(fd: sockFD, forward) != 0 {
+          return false
         }
-        if POSIXIO.writeAll(fd: sockFD, buf[0..<n]) != 0 { return false }
+        if detached { return true }
       }
     }
   }
@@ -303,7 +332,9 @@ struct VetroCLI {
     )
     defer { Darwin.close(sockFD) }
 
-    print("Connected to \(vm.emoji) \(vm.name) (Ctrl-] to detach).")
+    print(
+      "Connected to \(vm.emoji) \(vm.name) (press ~. or Ctrl-] to detach)."
+    )
     fflush(stdout)
 
     enterRawTerminal()
@@ -349,6 +380,16 @@ struct VetroCLI {
     )
     let runtime = VMRuntime(config: config, store: store)
     try await runtime.start(headless: headless)
+    let refreshClient = IPCClient(
+      socketURL: store.socketURL,
+      ioTimeoutSeconds: 1
+    )
+    Task.detached(priority: .utility) {
+      _ = try? refreshClient.sendIfRunning(IPCRequest(command: .refresh))
+    }
+    defer {
+      _ = try? refreshClient.sendIfRunning(IPCRequest(command: .refresh))
+    }
 
     let interactiveTTY =
       !json && isatty(STDIN_FILENO) != 0 && isatty(STDOUT_FILENO) != 0
@@ -429,7 +470,7 @@ struct VetroCLI {
 
       print(
         "Running \(runtime.config.emoji) \(runtime.config.name) "
-          + "(Ctrl-] to stop; installer boot may take ~30s)."
+          + "(press ~. or Ctrl-] to stop)."
       )
       fflush(stdout)
 
@@ -562,25 +603,18 @@ struct VetroCLI {
   }
 
   private static func printTable(_ vms: [VMInfo]) {
-    guard !vms.isEmpty else {
-      print("No machines.")
-      return
-    }
-    for vm in vms {
-      let stateLabel = vm.runningExternally ? "running (cli)" : vm.state
-      let net = vm.networkMode == .none ? "offline" : "nat"
-      let clip = vm.clipboardSharing ? "clipboard:on" : "clipboard:off"
-      print(
-        "\(vm.emoji) \(vm.name)\t\(stateLabel)\t"
-          + "\(vm.cpuCount)c/\(vm.memoryGiB)GB/\(vm.diskSizeGiB)GB\t"
-          + "\(net)\t\(vm.ipAddress ?? "-")\t\(clip)\t\(vm.id.uuidString)"
-      )
-    }
+    print(CLIParser.formatTable(vms))
   }
 
   private static func printInfo(_ vm: VMInfo) {
     let stateLabel = vm.runningExternally ? "running (cli)" : vm.state
     let ipLine = vm.ipAddress.map { "\nIP Address: \($0)" } ?? ""
+    let isoLine: String =
+      if let iso = vm.isoPath {
+        vm.isoMissing ? "\(iso) (missing)" : iso
+      } else {
+        "None"
+      }
     print(
       """
       Name:       \(vm.emoji) \(vm.name)
@@ -594,7 +628,7 @@ struct VetroCLI {
       Audio out:  \(vm.audioOutputEnabled ? "On" : "Off")
       Microphone: \(vm.microphoneEnabled ? "On" : "Off")
       Folders:    \(vm.sharedFolderCount)
-      ISO:        \(vm.isoPath ?? "None")
+      ISO:        \(isoLine)
       """
     )
   }

@@ -8,6 +8,7 @@ public enum CLICommand: Sendable, Equatable {
   case list
   case info(identifier: String)
   case create(CreateVMParams)
+  case set(identifier: String, params: UpdateVMParams)
   case start(identifier: String)
   case run(identifier: String, headless: Bool)
   case shell(identifier: String)
@@ -44,8 +45,10 @@ public enum CLIParser: Sendable {
       list                               List all virtual machines
       info <name|emoji|id>               Show details for a machine
       create <name> --iso <path>         Create a new machine
+      set <name|emoji|id> [options]      Update a machine's settings
       start <name|emoji|id>              Start a machine in Vetro.app
-      run <name|emoji|id> [--headless]   Run a machine directly in this process
+      run <name|emoji|id> [--headless]   Run in this terminal (serial, no GUI)
+                                         --headless omits the virtual GPU
       shell <name|emoji|id>              Attach native terminal to VM console
       pause <name|emoji|id>              Pause a running machine
       resume <name|emoji|id>             Resume a paused machine
@@ -61,6 +64,19 @@ public enum CLIParser: Sendable {
       --offline                          Disable networking (isolated mode)
       --clipboard                        Enable host/guest clipboard sharing
 
+    Set options:
+      --name <name>                      Rename the machine
+      --emoji <emoji>                    Change badge emoji
+      --cpus <n>                         CPU core count (stopped VM)
+      --memory <gb>                      Memory size in GiB (stopped VM)
+      --disk <gb>                        Grow disk capacity in GiB (stopped VM)
+      --iso <path>                       Attach/change installer ISO/IMG
+      --eject-iso                        Eject installer ISO/IMG
+      --clipboard / --no-clipboard       Toggle host/guest clipboard sharing
+      --online / --offline               Toggle Shared (NAT) vs Isolated network
+      --audio / --no-audio               Toggle audio output
+      --mic / --no-mic                   Toggle microphone input
+
     Global options:
       --json                             Emit machine-readable JSON output
       -V, --version                      Show Vetro version
@@ -72,7 +88,8 @@ public enum CLIParser: Sendable {
 
     Attaches your native macOS terminal to a running machine's Virtio serial
     console (hvc0) over local same-user IPC — works even when offline.
-    Press Ctrl-] at any time to detach cleanly without stopping the machine.
+    Press Enter then ~. (or Ctrl-]) at any time to detach cleanly without
+    stopping the machine.
 
     Guest note (Ubuntu Desktop / Linux):
       If no login prompt appears, enable the serial getty once inside the VM:
@@ -119,6 +136,9 @@ public enum CLIParser: Sendable {
       command = .info(identifier: try parseIdentifier(rest, command: "info"))
     case "create":
       command = .create(try parseCreate(rest))
+    case "set":
+      let (id, params) = try parseSet(rest)
+      command = .set(identifier: id, params: params)
     case "start":
       command = .start(identifier: try parseIdentifier(rest, command: "start"))
     case "run":
@@ -257,5 +277,164 @@ public enum CLIParser: Sendable {
       clipboardSharing: clipboard,
       networkMode: offline ? NetworkMode.none : NetworkMode.nat
     )
+  }
+
+  private static func parseSet(
+    _ args: [String]
+  ) throws -> (String, UpdateVMParams) {
+    var identifier: String?
+    var params = UpdateVMParams()
+    var iter = args.makeIterator()
+
+    func next(_ flag: String) throws -> String {
+      guard let value = iter.next() else {
+        throw CLIUsageError("missing value for \(flag)")
+      }
+      return value
+    }
+    func nextInt(_ flag: String) throws -> Int {
+      let raw = try next(flag)
+      guard let value = Int(raw) else {
+        throw CLIUsageError("invalid integer '\(raw)' for \(flag)")
+      }
+      return value
+    }
+    func setToggle<T: Equatable>(
+      _ slot: inout T?,
+      to value: T,
+      conflict: String
+    ) throws {
+      if let existing = slot, existing != value {
+        throw CLIUsageError("conflicting options: \(conflict)")
+      }
+      slot = value
+    }
+
+    while let arg = iter.next() {
+      switch arg {
+      case "--name": params.name = try next(arg)
+      case "--emoji": params.emoji = try next(arg)
+      case "--cpus": params.cpuCount = try nextInt(arg)
+      case "--memory": params.memoryGiB = try nextInt(arg)
+      case "--disk": params.diskSizeGiB = try nextInt(arg)
+      case "--iso": params.isoPath = try next(arg)
+      case "--eject-iso": params.ejectISO = true
+      case "--clipboard":
+        try setToggle(
+          &params.clipboardSharing, to: true,
+          conflict: "--clipboard and --no-clipboard")
+      case "--no-clipboard":
+        try setToggle(
+          &params.clipboardSharing, to: false,
+          conflict: "--clipboard and --no-clipboard")
+      case "--offline":
+        try setToggle(
+          &params.networkMode, to: NetworkMode.none,
+          conflict: "--offline and --online")
+      case "--online":
+        try setToggle(
+          &params.networkMode, to: NetworkMode.nat,
+          conflict: "--offline and --online")
+      case "--audio":
+        try setToggle(
+          &params.audioOutputEnabled, to: true,
+          conflict: "--audio and --no-audio")
+      case "--no-audio":
+        try setToggle(
+          &params.audioOutputEnabled, to: false,
+          conflict: "--audio and --no-audio")
+      case "--mic":
+        try setToggle(
+          &params.microphoneEnabled, to: true, conflict: "--mic and --no-mic")
+      case "--no-mic":
+        try setToggle(
+          &params.microphoneEnabled, to: false, conflict: "--mic and --no-mic")
+      default:
+        if arg.hasPrefix("-") {
+          throw CLIUsageError("unknown option '\(arg)' for 'set'")
+        }
+        guard identifier == nil else {
+          throw CLIUsageError("unexpected extra argument '\(arg)' for 'set'")
+        }
+        identifier = arg
+      }
+    }
+
+    guard let id = identifier, !id.isEmpty else {
+      throw CLIUsageError("usage: vetro set <name|emoji|id> [options]")
+    }
+    if params.isoPath != nil && params.ejectISO {
+      throw CLIUsageError("cannot combine --iso and --eject-iso")
+    }
+    guard !params.isEmpty else {
+      throw CLIUsageError(
+        "specify at least one option to update; run 'vetro --help' for usage"
+      )
+    }
+    return (id, params)
+  }
+
+  /// Formats `vetro list` as a clean 4-column space-aligned table (accounting
+  /// for 2-cell emoji terminal widths).
+  public static func formatTable(_ vms: [VMInfo]) -> String {
+    guard !vms.isEmpty else { return "No machines." }
+    let header = ["NAME", "STATE", "IP ADDRESS", "ID"]
+    let rows: [[String]] =
+      [header]
+      + vms.map { vm in
+        [
+          "\(vm.emoji) \(vm.name)",
+          vm.runningExternally ? "running (cli)" : vm.state,
+          vm.ipAddress ?? "-",
+          vm.id.uuidString,
+        ]
+      }
+
+    var widths = [0, 0, 0, 0]
+    for row in rows {
+      for i in 0..<3 {
+        widths[i] = max(widths[i], displayWidth(row[i]))
+      }
+    }
+
+    return rows.map { row in
+      var line = ""
+      for i in 0..<3 {
+        let pad = max(0, widths[i] - displayWidth(row[i]))
+        line += row[i] + String(repeating: " ", count: pad + 2)
+      }
+      line += row[3]
+      return line
+    }.joined(separator: "\n")
+  }
+
+  /// Estimates terminal cell width for a string (emoji and CJK wide glyphs = 2).
+  internal static func displayWidth(_ text: String) -> Int {
+    var total = 0
+    for ch in text {
+      let scalars = ch.unicodeScalars
+      if scalars.contains(where: {
+        $0.properties.isEmojiPresentation || $0.value == 0xFE0F
+          || isEastAsianWide($0.value)
+      }) {
+        total += 2
+      } else if let first = scalars.first,
+        first.properties.generalCategory == .nonspacingMark
+          || first.properties.generalCategory == .format
+      {
+        continue
+      } else {
+        total += 1
+      }
+    }
+    return total
+  }
+
+  private static func isEastAsianWide(_ v: UInt32) -> Bool {
+    (0x1100...0x115F).contains(v) || (0x2E80...0xA4CF).contains(v)
+      || (0xAC00...0xD7A3).contains(v) || (0xF900...0xFAFF).contains(v)
+      || (0xFE10...0xFE6F).contains(v) || (0xFF00...0xFF60).contains(v)
+      || (0xFFE0...0xFFE6).contains(v) || (0x20000...0x2FFFD).contains(v)
+      || (0x30000...0x3FFFD).contains(v)
   }
 }

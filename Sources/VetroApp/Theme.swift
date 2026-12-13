@@ -88,21 +88,6 @@ extension VMSecurityConfig {
     }
     return parts
   }
-
-  /// Concise summary displayed in collapsed Security disclosure headers.
-  var summaryText: String {
-    if self == .default {
-      return "Private by default"
-    }
-    var parts = hostSharingLabels
-    if networkMode.isIsolated {
-      parts.append("Isolated")
-    }
-    if !audioOutputEnabled {
-      parts.append("Audio off")
-    }
-    return parts.isEmpty ? "Customized" : parts.joined(separator: " · ")
-  }
 }
 
 extension Binding where Value == Bool {

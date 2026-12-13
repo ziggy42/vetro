@@ -203,13 +203,15 @@ struct ManagerView: View {
     }
     .navigationTitle("Vetro")
     .toolbar(removing: .title)
-    .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+    .toolbarBackground(VetroTheme.canvasBackground, for: .windowToolbar)
+    .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
     .containerBackground(VetroTheme.canvasBackground, for: .window)
     .toolbar {
       ToolbarItem(placement: .automatic) { Spacer() }
         .sharedBackgroundVisibility(.hidden)
       ToolbarItem(placement: .primaryAction) {
         NewMachineToolbarButton(action: onCreateNew)
+          .padding(.trailing, 8)
       }
       .sharedBackgroundVisibility(.hidden)
     }
@@ -242,6 +244,7 @@ struct ManagerView: View {
           value: manager.vms.map(\.id)
         )
       }
+      .scrollEdgeEffectStyle(.none, for: .top)
       .onChange(of: selectedVMID) { _, newID in
         if let newID {
           withAnimation(.easeOut(duration: 0.14)) {
