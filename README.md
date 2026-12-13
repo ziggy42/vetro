@@ -68,9 +68,8 @@ brew uninstall --cask --zap vetro
 ```
 
 > **Gatekeeper note:** Vetro is ad-hoc signed and not notarized with a paid
-> Apple Developer ID, so macOS will show *"Apple could not verify “Vetro” is
-> free of malware that may harm your Mac or compromise your privacy."* on
-> downloaded builds. Either clear the quarantine attribute once with
+> Apple Developer ID, so macOS may warn that it cannot be verified on
+> downloaded builds. Clear the quarantine attribute once with
 > `xattr -dr com.apple.quarantine /Applications/Vetro.app`, allow it via
 > **System Settings → Privacy & Security → Open Anyway**, or build from source
 > in seconds with zero dependencies.

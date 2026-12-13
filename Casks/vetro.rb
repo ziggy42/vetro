@@ -25,9 +25,7 @@ cask "vetro" do
 
   caveats <<~EOS
     Vetro is ad-hoc signed (not notarized with a paid Apple Developer ID),
-    so macOS will show:
-      "Apple could not verify “Vetro” is free of malware that may harm your
-      Mac or compromise your privacy."
+    so macOS may warn that it cannot be verified on first launch.
 
     Clear the quarantine attribute once before opening:
 
