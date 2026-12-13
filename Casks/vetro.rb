@@ -25,9 +25,14 @@ cask "vetro" do
 
   caveats <<~EOS
     Vetro is ad-hoc signed (not notarized with a paid Apple Developer ID),
-    so macOS will show a misleading "'Vetro' is damaged" warning until you
-    clear the quarantine attribute once:
+    so macOS will show:
+      "Apple could not verify “Vetro” is free of malware that may harm your
+      Mac or compromise your privacy."
+
+    Clear the quarantine attribute once before opening:
 
       xattr -dr com.apple.quarantine "#{appdir}/Vetro.app"
+
+    Or open System Settings → Privacy & Security → Open Anyway.
   EOS
 end
