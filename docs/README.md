@@ -46,9 +46,8 @@ sudo systemctl enable --now serial-getty@hvc0
 ### Full-featured terminal via SSH
 
 If you need automatic window resizing, truecolor, or multiple concurrent
-sessions, consider setting up SSH in the guest (prefer key-based authentication
-and keep in mind that exposing SSH increases the guest's attack surface) and
-connecting to the IP shown by `vetro list`.
+sessions, consider setting up SSH in the guest and connecting to the IP shown by
+`vetro list`.
 
 ## Clipboard Sharing
 
