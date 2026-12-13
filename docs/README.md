@@ -2,8 +2,9 @@
 
 ## Detaching from `vetro shell` / `vetro run`
 
-To leave a serial session cleanly without stopping the VM (in `vetro shell`) or
-to trigger a clean stop (in `vetro run`):
+`vetro shell` attaches over the virtual serial console (`hvc0`), so it works
+even on offline/isolated VMs. To leave a serial session cleanly without stopping
+the VM (in `vetro shell`) or to trigger a clean stop (in `vetro run`):
 
 * Press `Enter`, then `~`, then `.` — follows
   [OpenSSH escape sequences](https://man.openbsd.org/ssh#ESCAPE_CHARACTERS) and
@@ -76,6 +77,9 @@ vetro /mnt/vetro virtiofs defaults,nofail 0 0
 ```
 
 ## Installer ISO
+
+Vetro inspects ISO 9660 headers and warns upfront if an image is `x86_64` or
+32-bit `x86` — only `arm64` / `aarch64` images boot on Apple Silicon.
 
 Most OS installers switch boot order to the virtual disk automatically. If the
 guest boots back into the installer after installation finishes, eject the
