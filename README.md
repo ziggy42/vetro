@@ -1,8 +1,7 @@
 # Vetro
 
-A lean, security-first macOS application and CLI for running ARM64 Linux
-virtual machines on Apple Silicon using Apple's native
-`Virtualization.framework`.
+Lean, zero-dependency ARM64 virtual machine manager and CLI for macOS using
+Apple's native `Virtualization.framework`.
 
 **~5 MB** pure Swift (`SwiftUI`, `AppKit`, `Virtualization`). **Zero
 third-party dependencies.** Requires an **Apple Silicon Mac (`arm64`)** running
@@ -15,7 +14,7 @@ third-party dependencies.** Requires an **Apple Silicon Mac (`arm64`)** running
 - **Native & lightweight**: Pure Swift targeting Apple's
   `Virtualization.framework` directly — no Electron, no QEMU, no background
   daemons, and zero external SwiftPM packages.
-- **Security-first by default**: Every new machine starts locked down —
+- **Isolated by default**: Every new machine starts locked down —
   clipboard sharing OFF, shared folders OFF, microphone OFF, and explicit
   offline/isolated mode that omits the virtual NIC completely.
 - **Calm macOS UX**: Compact Optical Glass Manager window with drag-and-drop
@@ -61,6 +60,13 @@ brew upgrade --cask vetro
 xattr -dr com.apple.quarantine /Applications/Vetro.app
 ```
 
+To uninstall completely (removes `Vetro.app`, `vetro` CLI, `~/.vetro/`, and
+preferences):
+
+```bash
+brew uninstall --cask --zap vetro
+```
+
 > **Gatekeeper note:** Vetro is ad-hoc signed and not notarized with a paid
 > Apple Developer ID, so macOS will show a misleading *"Vetro is damaged"*
 > warning on downloaded builds until you clear the quarantine attribute once —
@@ -103,7 +109,7 @@ This builds and locally signs `./build/Vetro.app` (with `vetro` embedded) and
 `./build/vetro` with no quarantine attribute. Copy `./build/Vetro.app` to
 `/Applications` or launch it directly with `open ./build/Vetro.app`.
 
-## Security-First Defaults
+## Defaults & Isolation
 
 Every new VM starts with minimal host exposure:
 

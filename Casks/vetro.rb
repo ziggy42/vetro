@@ -4,7 +4,7 @@ cask "vetro" do
 
   url "https://github.com/ziggy42/vetro/releases/download/v#{version}/Vetro-#{version}-arm64.zip"
   name "Vetro"
-  desc "Lean, security-first ARM64 Linux virtual machine manager and CLI"
+  desc "Lean ARM64 VM manager and CLI"
   homepage "https://github.com/ziggy42/vetro"
 
   livecheck do
@@ -18,13 +18,16 @@ cask "vetro" do
   app "Vetro.app"
   binary "#{appdir}/Vetro.app/Contents/Helpers/vetro"
 
+  zap trash: [
+    "~/.vetro",
+    "~/Library/Preferences/io.github.ziggy42.vetro.plist",
+  ]
+
   caveats <<~EOS
     Vetro is ad-hoc signed (not notarized with a paid Apple Developer ID),
     so macOS will show a misleading "'Vetro' is damaged" warning until you
     clear the quarantine attribute once:
 
       xattr -dr com.apple.quarantine "#{appdir}/Vetro.app"
-
-    VM data is stored in ~/.vetro/ and is intentionally preserved on uninstall.
   EOS
 end
