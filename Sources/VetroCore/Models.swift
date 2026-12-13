@@ -4,6 +4,10 @@ import Virtualization
 /// Single source of truth for the Vetro release version.
 public enum VetroVersion: Sendable {
   public static let current = "0.0.1"
+
+  public static var docsURL: String {
+    "https://github.com/ziggy42/vetro/tree/v\(current)/docs"
+  }
 }
 
 internal let bytesPerGiB: UInt64 = 1_073_741_824

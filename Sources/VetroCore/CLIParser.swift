@@ -81,6 +81,8 @@ public enum CLIParser: Sendable {
       --json                             Emit machine-readable JSON output
       -V, --version                      Show Vetro version
       -h, --help                         Show this help message
+
+    Docs: \(VetroVersion.docsURL)
     """
 
   public static let shellUsageText = """

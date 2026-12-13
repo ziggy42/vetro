@@ -348,6 +348,13 @@ struct IPCAndCLITests {
     }
   }
 
+  @Test func versionDocsURLAndUsageText() {
+    #expect(
+      VetroVersion.docsURL.hasSuffix("/tree/v\(VetroVersion.current)/docs")
+    )
+    #expect(CLIParser.usageText.contains("Docs: \(VetroVersion.docsURL)"))
+  }
+
   @Test func cliParserParsesAllSubcommandsAndFlags() throws {
     #expect(
       try CLIParser.parse([]) == CLIInvocation(command: .help, json: false))

@@ -812,6 +812,16 @@ struct VetroCommands: Commands {
         .keyboardShortcut("0", modifiers: .command)
       Divider()
     }
+    CommandGroup(replacing: .help) {
+      Button("Vetro Documentation", action: openDocumentation)
+    }
+  }
+
+  @MainActor
+  private func openDocumentation() {
+    if let url = URL(string: VetroVersion.docsURL) {
+      NSWorkspace.shared.open(url)
+    }
   }
 
   @MainActor
@@ -837,7 +847,8 @@ struct VetroCommands: Commands {
 
   private func aboutCredits() -> NSAttributedString {
     let markdown =
-      "[GitHub](https://github.com/ziggy42/vetro)  ·  "
+      "[Documentation](\(VetroVersion.docsURL))  ·  "
+      + "[GitHub](https://github.com/ziggy42/vetro)  ·  "
       + "[Apache 2.0 License](https://github.com/ziggy42/vetro/blob/main/LICENSE)"
     let parsed = (try? AttributedString(markdown: markdown)) ?? ""
     let credits = NSMutableAttributedString(parsed)
