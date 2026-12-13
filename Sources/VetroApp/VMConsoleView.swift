@@ -106,8 +106,6 @@ struct VMConsoleView: View {
       if let vzVM = vm.virtualMachine {
         VZDisplayView(virtualMachine: vzVM, isRunning: vm.state == .running)
           .frame(maxWidth: .infinity, maxHeight: .infinity)
-      } else {
-        stoppedCanvasView
       }
 
       transientStatusOverlay
@@ -165,18 +163,29 @@ struct VMConsoleView: View {
     .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
     .toolbar { consoleToolbar }
     .task(id: vm.state) {
-      guard vm.state == .running else { return }
-      showInputHint = true
-      try? await Task.sleep(for: .seconds(3.5))
-      guard !Task.isCancelled else { return }
-      withAnimation(.easeOut(duration: 0.4)) { showInputHint = false }
+      if vm.state == .running {
+        showInputHint = true
+        try? await Task.sleep(for: .seconds(3.5))
+        guard !Task.isCancelled else { return }
+        withAnimation(.easeOut(duration: 0.4)) { showInputHint = false }
+      } else if !vm.state.isActive && !wasActiveInConsole && !isRestarting {
+        // Close cleanly if startup aborted before entering .starting (e.g.
+        // external CLI lock contention or immediate retry failure).
+        try? await Task.sleep(for: .milliseconds(1_200))
+        guard !Task.isCancelled else { return }
+        if !vm.state.isActive && !wasActiveInConsole && !isRestarting {
+          onCloseConsole()
+        }
+      }
     }
-    .onChange(of: vm.state, initial: true) { _, newState in
+    .onChange(of: vm.state, initial: true) { oldState, newState in
       if newState.isActive {
         wasActiveInConsole = true
       } else {
         lastDisplayMetrics = nil
-        if newState == .stopped && wasActiveInConsole && !isRestarting {
+        if (newState == .error && oldState != .error)
+          || (newState == .stopped && wasActiveInConsole && !isRestarting)
+        {
           onCloseConsole()
         }
       }
@@ -185,58 +194,9 @@ struct VMConsoleView: View {
 
   // MARK: - Overlays
 
-  private var stoppedCanvasView: some View {
-    let squircle = RoundedRectangle(cornerRadius: 16, style: .continuous)
-
-    return VStack(spacing: 16) {
-      Text(vm.config.emoji)
-        .font(.system(size: 34))
-        .frame(width: 64, height: 64)
-        .background(VetroTheme.rgb(0.133, 0.149, 0.188), in: squircle)
-        .overlay(
-          squircle.strokeBorder(
-            LinearGradient(
-              colors: [Color.white.opacity(0.20), Color.white.opacity(0.06)],
-              startPoint: .top,
-              endPoint: .bottom
-            ),
-            lineWidth: 0.75
-          )
-        )
-        .shadow(color: .black.opacity(0.38), radius: 10, y: 4)
-
-      Text(vm.config.name)
-        .font(.title2.weight(.semibold))
-        .foregroundStyle(.white)
-
-      if vm.state == .error, let err = vm.lastError {
-        Text(err)
-          .font(.callout)
-          .foregroundStyle(.red.opacity(0.9))
-          .multilineTextAlignment(.center)
-          .frame(maxWidth: 420)
-      } else {
-        Text("This virtual machine is stopped.")
-          .font(.callout)
-          .foregroundStyle(.white.opacity(0.65))
-      }
-
-      HStack(spacing: 12) {
-        Button("Start Machine", systemImage: "play.fill") {
-          runAction(when: [.stopped, .error]) { try await vm.start() }
-        }
-        .buttonStyle(.borderedProminent)
-        .buttonBorderShape(.capsule)
-        .controlSize(.large)
-
-        Button("Close Window", action: onCloseConsole)
-          .buttonStyle(.bordered)
-          .buttonBorderShape(.capsule)
-          .controlSize(.large)
-      }
-    }
-    .padding(32)
-    .environment(\.colorScheme, .dark)
+  private var isBootingInConsole: Bool {
+    vm.state == .starting || isRestarting
+      || (!vm.state.isActive && !wasActiveInConsole)
   }
 
   @ViewBuilder
@@ -244,7 +204,7 @@ struct VMConsoleView: View {
     if let message = overlayMessage {
       let cardShape = RoundedRectangle(cornerRadius: 18, style: .continuous)
       VStack(spacing: 12) {
-        if vm.state.isTransitioning {
+        if vm.state.isTransitioning || isBootingInConsole {
           ProgressView().controlSize(.regular).tint(.white)
         } else {
           Image(systemName: "pause.circle.fill")
@@ -281,6 +241,9 @@ struct VMConsoleView: View {
   }
 
   private var navigationSubtitle: String {
+    if isBootingInConsole {
+      return VMState.starting.displayName
+    }
     switch vm.state {
     case .paused, .starting, .pausing, .resuming, .stopping:
       return vm.state.displayName
@@ -290,12 +253,14 @@ struct VMConsoleView: View {
   }
 
   private var overlayMessage: String? {
+    if isBootingInConsole {
+      return "Starting \(vm.config.name)…"
+    }
     switch vm.state {
-    case .starting: return "Starting \(vm.config.name)…"
     case .pausing: return "Pausing \(vm.config.name)…"
     case .paused: return "\(vm.config.name) is Paused"
     case .resuming: return "Resuming \(vm.config.name)…"
-    case .stopped, .running, .stopping, .error: return nil
+    case .starting, .stopped, .running, .stopping, .error: return nil
     }
   }
 
@@ -372,14 +337,11 @@ struct VMConsoleView: View {
           Button("Force Stop", systemImage: "stop.circle", role: .destructive) {
             runAction { try await vm.forceStop() }
           }
-        } else if vm.state.isTransitioning {
+        } else {
           Button("Force Stop", systemImage: "stop.circle", role: .destructive) {
             runAction { try await vm.forceStop() }
           }
-        } else {
-          Button("Start", systemImage: "play.fill") {
-            runAction(when: [.stopped, .error]) { try await vm.start() }
-          }
+          .disabled(!vm.state.isActive)
         }
       }
       .help("Machine power actions")

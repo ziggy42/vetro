@@ -47,8 +47,8 @@ Vetro follows standard multi-window macOS conventions (with `tabbingMode = .disa
 ### B. Dedicated VM Console Window — Grounded Non-Overlapping Chrome
 - Opened per VM (`WindowGroup(for: UUID.self)`, `1120 × 752 pt` default, `.fullScreenPrimary`).
 - Guest operating systems place their top panel at `y = 0`, so guest video never extends behind a translucent toolbar in windowed mode (`titlebarSeparatorStyle = .line`); Full Screen uses `[.fullScreen, .autoHideMenuBar, .autoHideDock, .autoHideToolbar]` for edge-to-edge display.
-- **Layout**: Plain `🐧 Ubuntu Desktop` title on the left (quiet subtitle reserved strictly for `Paused` and transitional states — never `Stopped`), completely empty center drag area, and a calm two-control right-side cluster (`[⏻▾ | ⚙]` — Power menu grouping Pause/Resume, Restart, Shut Down, Force Stop, and Start + Settings).
-- **Overlays & Stopped Canvas**: Interactive frosted Paused overlay with a clickable accent **`▶ Resume`** capsule; stopped/error canvas frames the machine icon inside a `64 × 64 pt` smoked Optical Glass squircle.
+- **Layout**: Plain `🐧 Ubuntu Desktop` title on the left (quiet subtitle reserved strictly for `Paused` and transitional states — never `Stopped`), completely empty center drag area, and a calm two-control right-side cluster (`[⏻▾ | ⚙]` — Power menu grouping Pause/Resume, Restart, Shut Down, and Force Stop + Settings).
+- **Overlays**: Calm dark backdrop + `Starting…` spinner during startup/restart, and an interactive frosted Paused overlay with a clickable accent **`▶ Resume`** capsule; Console windows auto-close when a machine stops or fails to start.
 
 ### C. Native macOS Dock Menu (`applicationDockMenu`)
 - Always ONE Vetro icon in the Dock regardless of how many Console windows are open (with native macOS window listing and App Exposé).

@@ -160,8 +160,7 @@ final class WorkspaceCoordinator {
     case .paused:
       run(for: vm, when: [.paused]) { try await vm.resume() }
     case .stopped, .error:
-      // ConsoleWindowView's stoppedCanvasView surfaces vm.lastError inline.
-      run(for: vm, when: [.stopped, .error], surfaceError: false) {
+      run(for: vm, when: [.stopped, .error]) {
         try await vm.start()
       }
     default:
@@ -546,10 +545,15 @@ private final class FullScreenToolbarDelegateProxy: NSObject, NSWindowDelegate {
 }
 
 /// Lightweight KVO-free accessor for the Manager window ensuring seamless
-/// canvas background and zero titlebar separator in Windowed and Full Screen.
+/// canvas background, zero titlebar separator, background-area dragging, and
+/// passive mouse-down clearing of any active keyboard focus ring.
 private struct ManagerWindowAccessor: NSViewRepresentable {
+  let onMouseDown: @MainActor () -> Void
+
   @MainActor
   final class Coordinator {
+    weak var observedWindow: NSWindow?
+    var mouseMonitor: Any?
     var isDismantled = false
   }
 
@@ -569,14 +573,35 @@ private struct ManagerWindowAccessor: NSViewRepresentable {
 
   static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
     coordinator.isDismantled = true
+    if let monitor = coordinator.mouseMonitor {
+      NSEvent.removeMonitor(monitor)
+      coordinator.mouseMonitor = nil
+    }
+    coordinator.observedWindow = nil
   }
 
   @MainActor
   private func configure(window: NSWindow?, coordinator: Coordinator) {
     guard !coordinator.isDismantled, let window else { return }
-    window.isRestorable = false
-    window.backgroundColor = VetroTheme.canvasNSColor
-    window.titlebarSeparatorStyle = .none
+    if coordinator.observedWindow !== window {
+      coordinator.observedWindow = window
+      window.isRestorable = false
+      window.backgroundColor = VetroTheme.canvasNSColor
+      window.titlebarSeparatorStyle = .none
+      window.isMovableByWindowBackground = true
+    }
+
+    if coordinator.mouseMonitor == nil {
+      let notify = onMouseDown
+      coordinator.mouseMonitor = NSEvent.addLocalMonitorForEvents(
+        matching: .leftMouseDown
+      ) { [weak coordinator] event in
+        if let win = coordinator?.observedWindow, event.window === win {
+          notify()
+        }
+        return event
+      }
+    }
   }
 }
 
@@ -873,7 +898,13 @@ struct ManagerWindowView: View {
         coordinator.newMachineRequest = NewMachineRequest(initialISOURL: url)
       }
     )
-    .background(ManagerWindowAccessor())
+    .background(
+      ManagerWindowAccessor {
+        if coordinator.selectedVMID != nil {
+          coordinator.selectedVMID = nil
+        }
+      }
+    )
     .onChange(of: manager.vms.map(\.id)) { _, ids in
       if let id = coordinator.selectedVMID, !ids.contains(id) {
         coordinator.selectedVMID = nil

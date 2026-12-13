@@ -155,13 +155,6 @@ struct ManagerView: View {
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .simultaneousGesture(
-      TapGesture().onEnded {
-        if selectedVMID != nil {
-          selectedVMID = nil
-        }
-      }
-    )
     .onGeometryChange(for: CGSize.self) {
       $0.size
     } action: {
@@ -182,6 +175,7 @@ struct ManagerView: View {
         for: NSApplication.didBecomeActiveNotification
       )
     ) { _ in
+      if !isModalPresented { isKeyboardFocused = true }
       manager.refreshExternalStates()
     }
     .onChange(of: manager.vms.isEmpty) { _, isEmpty in
@@ -214,8 +208,7 @@ struct ManagerView: View {
     .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
     .containerBackground(VetroTheme.canvasBackground, for: .window)
     .toolbar {
-      ToolbarItem(placement: .automatic) { Spacer() }
-        .sharedBackgroundVisibility(.hidden)
+      ToolbarSpacer(.flexible)
       ToolbarItem(placement: .primaryAction) {
         NewMachineToolbarButton(action: onCreateNew)
           .padding(.trailing, 8)
