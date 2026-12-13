@@ -142,6 +142,12 @@ public struct IPCClient: Sendable {
     return try exchange(request, fd: fd, timeoutSeconds: timeout).response
   }
 
+  /// Returns `true` if a same-user `Vetro.app` IPC server is currently
+  /// listening on `socketURL`.
+  public func isServerListening() -> Bool {
+    IPCSocketIO.isListening(socketPath: socketURL.path)
+  }
+
   /// Sends `request` in a single connect when `Vetro.app` is listening, or
   /// returns `nil` if no server is listening (`ENOENT` / `ECONNREFUSED`).
   public func sendIfRunning(_ request: IPCRequest) throws -> IPCResponse? {
@@ -228,6 +234,7 @@ public final class IPCServer: @unchecked Sendable {
 
   private struct ServerState: ~Copyable {
     var listenFD: Int32 = -1
+    var lockFD: Int32 = -1
     var isRunning = false
     var activeClients = 0
   }
@@ -282,7 +289,42 @@ public final class IPCServer: @unchecked Sendable {
     if state.withLock({ $0.isRunning }) { return }
     try manager.store.ensureDirectories()
     let path = socketURL.path
-    try verifyParentDirectory(socketURL.deletingLastPathComponent().path)
+    let parentDir = socketURL.deletingLastPathComponent()
+    try verifyParentDirectory(parentDir.path)
+
+    let lockPath = parentDir.appending(
+      path: "app.lock",
+      directoryHint: .notDirectory
+    ).path
+    let appLockFD = open(
+      lockPath,
+      O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC,
+      S_IRUSR | S_IWUSR
+    )
+    try IPCSocketIO.check(appLockFD >= 0, "open app lock")
+    var started = false
+    var didBind = false
+    var listenFD: Int32 = -1
+    defer {
+      if !started {
+        if listenFD >= 0 { close(listenFD) }
+        if didBind { unlinkSocketIfSocket(path) }
+        _ = flock(appLockFD, LOCK_UN)
+        close(appLockFD)
+      }
+    }
+    try IPCSocketIO.check(
+      fchmod(appLockFD, S_IRUSR | S_IWUSR) == 0,
+      "chmod app lock 0600"
+    )
+    if flock(appLockFD, LOCK_EX | LOCK_NB) != 0 {
+      if errno == EWOULDBLOCK || errno == EAGAIN {
+        throw VetroError.alreadyRunning(
+          "another Vetro instance is running in \(parentDir.path)"
+        )
+      }
+      try IPCSocketIO.check(false, "lock app instance")
+    }
 
     var existing = stat()
     if lstat(path, &existing) == 0 {
@@ -298,16 +340,8 @@ public final class IPCServer: @unchecked Sendable {
 
     let fd = socket(AF_UNIX, SOCK_STREAM, 0)
     try IPCSocketIO.check(fd >= 0, "create socket")
+    listenFD = fd
     _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
-
-    var didBind = false
-    var started = false
-    defer {
-      if !started {
-        close(fd)
-        if didBind { unlinkSocketIfSocket(path) }
-      }
-    }
 
     let bound = try IPCSocketIO.withSockAddr(path: path) { bind(fd, $0, $1) }
     try IPCSocketIO.check(bound == 0, "bind socket at \(path)")
@@ -325,15 +359,17 @@ public final class IPCServer: @unchecked Sendable {
     started = true
     state.withLock { s in
       s.listenFD = fd
+      s.lockFD = appLockFD
       s.isRunning = true
     }
     acceptQueue.async { [weak self] in self?.acceptLoop(serverFD: fd) }
   }
 
   public func stop() {
-    let (fd, wasRunning): (Int32, Bool) = state.withLock { s in
-      let prev = (s.listenFD, s.isRunning)
+    let (fd, lockFD, wasRunning): (Int32, Int32, Bool) = state.withLock { s in
+      let prev = (s.listenFD, s.lockFD, s.isRunning)
       s.listenFD = -1
+      s.lockFD = -1
       s.isRunning = false
       return prev
     }
@@ -342,6 +378,10 @@ public final class IPCServer: @unchecked Sendable {
       close(fd)
     }
     if wasRunning { unlinkSocketIfSocket(socketURL.path) }
+    if lockFD >= 0 {
+      _ = flock(lockFD, LOCK_UN)
+      close(lockFD)
+    }
   }
 
   private func verifyParentDirectory(_ dirPath: String) throws {

@@ -1,17 +1,18 @@
 import Foundation
+import VetroCore
 
 /// Parameters for `vetro create`.
-public struct CreateVMParams: Sendable, Equatable {
-  public let name: String
-  public let emoji: String?
-  public var isoPath: String
-  public let cpuCount: Int?
-  public let memoryGiB: Int?
-  public let diskSizeGiB: Int?
-  public let clipboardSharing: Bool?
-  public let networkMode: NetworkMode?
+struct CreateVMParams: Sendable, Equatable {
+  let name: String
+  let emoji: String?
+  var isoPath: String
+  let cpuCount: Int?
+  let memoryGiB: Int?
+  let diskSizeGiB: Int?
+  let clipboardSharing: Bool?
+  let networkMode: NetworkMode?
 
-  public init(
+  init(
     name: String,
     emoji: String? = nil,
     isoPath: String,
@@ -31,7 +32,7 @@ public struct CreateVMParams: Sendable, Equatable {
     self.networkMode = networkMode
   }
 
-  public func makeConfig() throws -> VMConfig {
+  func makeConfig() throws -> VMConfig {
     let iso = try SecurityValidator.validateISOPath(isoPath)
     var cfg = VMConfig.makeDefault(
       name: name,
@@ -49,20 +50,20 @@ public struct CreateVMParams: Sendable, Equatable {
 }
 
 /// Parameters for `vetro set`.
-public struct UpdateVMParams: Sendable, Equatable {
-  public var name: String?
-  public var emoji: String?
-  public var cpuCount: Int?
-  public var memoryGiB: Int?
-  public var diskSizeGiB: Int?
-  public var isoPath: String?
-  public var ejectISO: Bool
-  public var clipboardSharing: Bool?
-  public var networkMode: NetworkMode?
-  public var audioOutputEnabled: Bool?
-  public var microphoneEnabled: Bool?
+struct UpdateVMParams: Sendable, Equatable {
+  var name: String?
+  var emoji: String?
+  var cpuCount: Int?
+  var memoryGiB: Int?
+  var diskSizeGiB: Int?
+  var isoPath: String?
+  var ejectISO: Bool
+  var clipboardSharing: Bool?
+  var networkMode: NetworkMode?
+  var audioOutputEnabled: Bool?
+  var microphoneEnabled: Bool?
 
-  public init(
+  init(
     name: String? = nil,
     emoji: String? = nil,
     cpuCount: Int? = nil,
@@ -88,21 +89,21 @@ public struct UpdateVMParams: Sendable, Equatable {
     self.microphoneEnabled = microphoneEnabled
   }
 
-  public var isEmpty: Bool {
+  var isEmpty: Bool {
     name == nil && emoji == nil && cpuCount == nil && memoryGiB == nil
       && diskSizeGiB == nil && isoPath == nil && !ejectISO
       && clipboardSharing == nil && networkMode == nil
       && audioOutputEnabled == nil && microphoneEnabled == nil
   }
 
-  public var isEjectISOOnly: Bool {
+  var isEjectISOOnly: Bool {
     ejectISO && name == nil && emoji == nil && cpuCount == nil
       && memoryGiB == nil && diskSizeGiB == nil && isoPath == nil
       && clipboardSharing == nil && networkMode == nil
       && audioOutputEnabled == nil && microphoneEnabled == nil
   }
 
-  public func apply(to base: VMConfig) throws -> VMConfig {
+  func apply(to base: VMConfig) throws -> VMConfig {
     var cfg = base
     if let name { cfg.name = name }
     if let emoji { cfg.emoji = emoji }
@@ -127,7 +128,7 @@ public struct UpdateVMParams: Sendable, Equatable {
 }
 
 /// Parsed `vetro` CLI command.
-public enum CLICommand: Sendable, Equatable {
+enum CLICommand: Sendable, Equatable {
   case help
   case shellHelp
   case version
@@ -145,26 +146,21 @@ public enum CLICommand: Sendable, Equatable {
 }
 
 /// Complete parsed invocation of the `vetro` CLI.
-public struct CLIInvocation: Sendable, Equatable {
-  public let command: CLICommand
-  public let json: Bool
-
-  public init(command: CLICommand, json: Bool) {
-    self.command = command
-    self.json = json
-  }
+struct CLIInvocation: Sendable, Equatable {
+  let command: CLICommand
+  let json: Bool
 }
 
 /// Usage/syntax error produced by `CLIParser` (maps to exit code 2).
-public struct CLIUsageError: LocalizedError, Sendable, Equatable {
-  public let message: String
-  public init(_ message: String) { self.message = message }
-  public var errorDescription: String? { message }
+struct CLIUsageError: LocalizedError, Sendable, Equatable {
+  let message: String
+  init(_ message: String) { self.message = message }
+  var errorDescription: String? { message }
 }
 
 /// Hand-written, zero-dependency argument parser for the `vetro` CLI.
-public enum CLIParser: Sendable {
-  public static let usageText = """
+enum CLIParser: Sendable {
+  static let usageText = """
     Usage: vetro <command> [options]
 
     Commands:
@@ -172,7 +168,7 @@ public enum CLIParser: Sendable {
       info <name|emoji|id>               Show details for a machine
       create <name> --iso <path>         Create a new machine
       set <name|emoji|id> [options]      Update a machine's settings
-      start <name|emoji|id>              Start a machine in Vetro.app
+      start <name|emoji|id>              Start in Vetro.app (launches if needed)
       run <name|emoji|id>                Run headless in this terminal (serial)
       shell <name|emoji|id>              Attach native terminal to VM console
       pause <name|emoji|id>              Pause a running machine
@@ -210,7 +206,7 @@ public enum CLIParser: Sendable {
     Docs: \(VetroVersion.docsURL)
     """
 
-  public static let shellUsageText = """
+  static let shellUsageText = """
     Usage: vetro shell <name|emoji|id>
 
     Attaches your native macOS terminal to a running machine's Virtio serial
@@ -231,7 +227,7 @@ public enum CLIParser: Sendable {
   ]
 
   /// Parses raw CLI arguments (excluding argv[0]).
-  public static func parse(_ args: [String]) throws -> CLIInvocation {
+  static func parse(_ args: [String]) throws -> CLIInvocation {
     var json = false
     var sawHelp = false
     var sawVersion = false
@@ -518,7 +514,7 @@ public enum CLIParser: Sendable {
 
   /// Formats `vetro list` as a clean 4-column space-aligned table (accounting
   /// for 2-cell emoji terminal widths).
-  public static func formatTable(_ vms: [VMInfo]) -> String {
+  static func formatTable(_ vms: [VMInfo]) -> String {
     guard !vms.isEmpty else { return "No machines." }
     let header = ["NAME", "STATE", "IP ADDRESS", "ID"]
     let rows: [[String]] =
@@ -551,7 +547,7 @@ public enum CLIParser: Sendable {
   }
 
   /// Estimates terminal cell width for a string (emoji and CJK wide glyphs = 2).
-  internal static func displayWidth(_ text: String) -> Int {
+  static func displayWidth(_ text: String) -> Int {
     var total = 0
     for ch in text {
       let scalars = ch.unicodeScalars

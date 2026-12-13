@@ -46,7 +46,7 @@ let package = Package(
     ),
     .testTarget(
       name: "VetroCoreTests",
-      dependencies: ["VetroCore"]
+      dependencies: ["VetroCore", "VetroCLI"]
     ),
   ]
 )

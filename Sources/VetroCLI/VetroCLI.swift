@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import MachO
 import Synchronization
 import VetroCore
 
@@ -162,13 +163,10 @@ struct VetroCLI {
       )
 
     case .start(let id):
-      try control(
-        .start,
-        id: id,
-        verb: "Started",
-        hint: "Vetro.app is not running. Open Vetro.app to start machines in "
-          + "the GUI, or run 'vetro run \(id)' for standalone headless execution.",
-        via: client,
+      try startVM(
+        identifier: id,
+        store: store,
+        client: client,
         json: json
       )
     case .pause(let id):
@@ -558,6 +556,162 @@ struct VetroCLI {
   private static func notifyAppRefresh(via client: IPCClient) {
     let fast = IPCClient(socketURL: client.socketURL, ioTimeoutSeconds: 1)
     _ = try? fast.sendIfRunning(IPCRequest(command: .refresh))
+  }
+
+  /// Resolves the companion `Vetro.app` bundle for the running `vetro` binary:
+  /// 1. `<App>.app/Contents/Helpers/vetro` -> `<App>.app`
+  /// 2. Sibling `<execDir>/Vetro.app` (e.g. `./build/vetro`)
+  /// 3. `~/Applications/Vetro.app`
+  /// 4. `/Applications/Vetro.app`
+  static func resolveAppBundleURL(
+    executablePath: String? = currentExecutablePath(),
+    homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+    appExists: (URL) -> Bool = defaultAppBundleExists
+  ) -> URL? {
+    if let execPath = executablePath, !execPath.isEmpty {
+      let execURL = URL(fileURLWithPath: execPath).resolvingSymlinksInPath()
+      let execDir = execURL.deletingLastPathComponent()
+      if execDir.lastPathComponent == "Helpers" {
+        let contentsDir = execDir.deletingLastPathComponent()
+        if contentsDir.lastPathComponent == "Contents" {
+          let enclosingApp = contentsDir.deletingLastPathComponent()
+          if enclosingApp.pathExtension == "app", appExists(enclosingApp) {
+            return enclosingApp
+          }
+        }
+      }
+      let siblingApp = execDir.appending(
+        path: "Vetro.app",
+        directoryHint: .isDirectory
+      )
+      if appExists(siblingApp) {
+        return siblingApp
+      }
+    }
+    let userApplicationsApp = homeDirectory.appending(
+      path: "Applications/Vetro.app",
+      directoryHint: .isDirectory
+    )
+    if appExists(userApplicationsApp) {
+      return userApplicationsApp
+    }
+    let applicationsApp = URL(
+      fileURLWithPath: "/Applications/Vetro.app",
+      isDirectory: true
+    )
+    return appExists(applicationsApp) ? applicationsApp : nil
+  }
+
+  static func openAppArguments(appURL: URL, dataDirectory: URL) -> [String] {
+    let absDataDir = dataDirectory.standardizedFileURL.path
+    return ["-n", "--env", "VETRO_DATA_DIR=\(absDataDir)", "-a", appURL.path]
+  }
+
+  static func startVM(
+    identifier: String,
+    store: VMStore,
+    client: IPCClient,
+    json: Bool,
+    resolveApp: () -> URL? = { resolveAppBundleURL() },
+    launchApp: (URL, URL) throws -> Void = launchCompanionApp,
+    waitTimeout: Duration = .seconds(15)
+  ) throws {
+    if let resp = try sendIfRunningChecked(
+      IPCRequest(command: .start, identifier: identifier),
+      via: client
+    ) {
+      emit(resp, text: resp.message ?? "Started \(identifier)", json: json)
+      return
+    }
+
+    // Validate the target VM before launching Vetro.app so typos, ambiguous
+    // names, or externally locked VMs fail immediately.
+    let cfg = try VMStore.resolveConfig(
+      identifier: identifier,
+      in: try store.loadAll()
+    )
+    if store.isLocked(id: cfg.id) {
+      throw VetroError.operation(
+        "'\(cfg.name)' is already running in another process"
+      )
+    }
+
+    guard let appURL = resolveApp() else {
+      throw VetroError.operation(
+        "Vetro.app not found. Open Vetro.app first, or run "
+          + "'vetro run \(cfg.name)' for standalone headless execution."
+      )
+    }
+    try launchApp(appURL, store.baseDirectory)
+
+    let deadline = ContinuousClock.now + waitTimeout
+    while !client.isServerListening() {
+      guard ContinuousClock.now < deadline else {
+        throw VetroError.operation(
+          "Vetro.app is still opening; once it finishes launching, retry "
+            + "'vetro start' (or use 'vetro run' to boot in this terminal)."
+        )
+      }
+      usleep(100_000)
+    }
+    try control(
+      .start,
+      id: cfg.id.uuidString,
+      verb: "Started",
+      hint: "Vetro.app is not responding. Retry 'vetro start \(cfg.name)' "
+        + "or run 'vetro run \(cfg.name)' for standalone headless execution.",
+      via: client,
+      json: json
+    )
+  }
+
+  private static func launchCompanionApp(
+    at appURL: URL,
+    dataDirectory: URL
+  ) throws {
+    let proc = Process()
+    proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+    proc.arguments = openAppArguments(
+      appURL: appURL,
+      dataDirectory: dataDirectory
+    )
+    do {
+      try proc.run()
+    } catch {
+      throw VetroError.operation(
+        "failed to launch Vetro.app: \(error.localizedDescription)"
+      )
+    }
+    proc.waitUntilExit()
+    guard proc.terminationStatus == 0 else {
+      throw VetroError.operation(
+        "failed to launch Vetro.app at \(appURL.path)"
+      )
+    }
+  }
+
+  private static func currentExecutablePath() -> String? {
+    var size: UInt32 = 0
+    _ = _NSGetExecutablePath(nil, &size)
+    guard size > 0 else { return CommandLine.arguments.first }
+    var buf = [CChar](repeating: 0, count: Int(size))
+    guard _NSGetExecutablePath(&buf, &size) == 0 else {
+      return CommandLine.arguments.first
+    }
+    let raw = buf.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+    if let resolved = realpath(raw, nil) {
+      defer { free(resolved) }
+      return String(cString: resolved)
+    }
+    return raw
+  }
+
+  private static func defaultAppBundleExists(_ url: URL) -> Bool {
+    var isDir: ObjCBool = false
+    return FileManager.default.fileExists(
+      atPath: url.path,
+      isDirectory: &isDir
+    ) && isDir.boolValue
   }
 
   private static func stopVM(

@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 import Testing
 
+@testable import VetroCLI
 @testable import VetroCore
 
 @Suite("IPC & CLI")
@@ -1045,5 +1046,126 @@ struct IPCAndCLITests {
     // 200 iterations would leak +200 FDs if connectIfListening leaked a socket;
     // allow slack for unrelated tests executing in parallel.
     #expect(after - before < 100)
+  }
+
+  @Test func resolveCompanionAppBundleAndOpenArguments() {
+    let fakeHome = URL(fileURLWithPath: "/Users/example", isDirectory: true)
+
+    let helperExec = "/Custom/Vetro.app/Contents/Helpers/vetro"
+    let resolvedEnclosing = VetroCLI.resolveAppBundleURL(
+      executablePath: helperExec,
+      homeDirectory: fakeHome,
+      appExists: { $0.path == "/Custom/Vetro.app" }
+    )
+    #expect(resolvedEnclosing?.path == "/Custom/Vetro.app")
+
+    let siblingExec = "/tmp/dev/build/vetro"
+    let resolvedSibling = VetroCLI.resolveAppBundleURL(
+      executablePath: siblingExec,
+      homeDirectory: fakeHome,
+      appExists: { $0.path == "/tmp/dev/build/Vetro.app" }
+    )
+    #expect(resolvedSibling?.path == "/tmp/dev/build/Vetro.app")
+
+    // ~/Applications/Vetro.app takes precedence over /Applications/Vetro.app.
+    let fallbackExec = "/tmp/dev/.build/debug/vetro"
+    let resolvedUserApps = VetroCLI.resolveAppBundleURL(
+      executablePath: fallbackExec,
+      homeDirectory: fakeHome,
+      appExists: {
+        $0.path == "/Users/example/Applications/Vetro.app"
+          || $0.path == "/Applications/Vetro.app"
+      }
+    )
+    #expect(resolvedUserApps?.path == "/Users/example/Applications/Vetro.app")
+
+    let resolvedSystemApps = VetroCLI.resolveAppBundleURL(
+      executablePath: fallbackExec,
+      homeDirectory: fakeHome,
+      appExists: { $0.path == "/Applications/Vetro.app" }
+    )
+    #expect(resolvedSystemApps?.path == "/Applications/Vetro.app")
+
+    let missing = VetroCLI.resolveAppBundleURL(
+      executablePath: fallbackExec,
+      homeDirectory: fakeHome,
+      appExists: { _ in false }
+    )
+    #expect(missing == nil)
+
+    let appURL = URL(fileURLWithPath: "/Applications/Vetro.app")
+    let relDataDir = URL(fileURLWithPath: "/tmp/work/../vetro-data")
+    #expect(
+      VetroCLI.openAppArguments(appURL: appURL, dataDirectory: relDataDir)
+        == [
+          "-n", "--env", "VETRO_DATA_DIR=/tmp/vetro-data", "-a",
+          "/Applications/Vetro.app",
+        ]
+    )
+  }
+
+  @Test func startVMValidatesBeforeLaunchingApp() throws {
+    let dir = try makeShortTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let store = VMStore(baseDirectory: dir)
+    let client = IPCClient(socketURL: store.socketURL)
+    let created = try store.create(VMConfig.makeDefault(name: "Ubuntu"))
+
+    // Unknown VM name fails immediately without launching Vetro.app.
+    var launched = false
+    #expect(throws: VetroError.self) {
+      try VetroCLI.startVM(
+        identifier: "does-not-exist",
+        store: store,
+        client: client,
+        json: false,
+        resolveApp: { URL(fileURLWithPath: "/Applications/Vetro.app") },
+        launchApp: { _, _ in launched = true }
+      )
+    }
+    #expect(!launched)
+
+    // Externally locked VM also fails before launching Vetro.app.
+    let lock = try store.acquireLock(for: created.id)
+    defer { lock.release() }
+    #expect(throws: VetroError.self) {
+      try VetroCLI.startVM(
+        identifier: "Ubuntu",
+        store: store,
+        client: client,
+        json: false,
+        resolveApp: { URL(fileURLWithPath: "/Applications/Vetro.app") },
+        launchApp: { _, _ in launched = true }
+      )
+    }
+    #expect(!launched)
+  }
+
+  @Test
+  @MainActor
+  func ipcDualInstanceRejectedByAppLock() throws {
+    let dir = try makeShortTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let store = VMStore(baseDirectory: dir)
+    let manager = VMManager(store: store)
+    let first = IPCServer(manager: manager)
+    let second = IPCServer(manager: manager)
+    try first.start()
+    defer { first.stop() }
+
+    // Second IPCServer on the same directory fails immediately via app.lock.
+    do {
+      try second.start()
+      Issue.record("Expected second IPCServer to fail with alreadyRunning")
+    } catch VetroError.alreadyRunning(let msg) {
+      #expect(msg.contains("another Vetro instance"))
+    }
+
+    // After first stops, second acquires app.lock and binds cleanly.
+    first.stop()
+    try second.start()
+    second.stop()
   }
 }

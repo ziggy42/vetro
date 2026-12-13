@@ -5,8 +5,8 @@
   Apple system frameworks (`Virtualization`, `SwiftUI`, `AppKit`, `Foundation`).
 - Zero external SwiftPM packages and zero third-party tools or binaries.
 - Targets: `VetroCore` (virtualization, storage, security validation, ISO
-  inspection, DHCP/ARP resolver, PTY serial console, Unix-socket IPC, CLI
-  parser), `VetroApp` (macOS GUI), `VetroCLI` (`vetro` CLI), and
+  inspection, DHCP/ARP resolver, PTY serial console, Unix-socket IPC),
+  `VetroApp` (macOS GUI), `VetroCLI` (`vetro` CLI & argument parser), and
   `VetroCoreTests`.
 
 ## Build, Lint & Signing

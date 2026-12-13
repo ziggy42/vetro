@@ -141,7 +141,7 @@ vetro set <name|emoji|id> [--name <name>] [--emoji <emoji>] \
   [--iso <path> | --eject-iso] \
   [--clipboard | --no-clipboard] [--online | --offline] \
   [--audio | --no-audio] [--mic | --no-mic] [--json]
-vetro start <name|emoji|id> [--json]   # start in Vetro.app (GUI)
+vetro start <name|emoji|id> [--json]   # start in Vetro.app (launches Vetro.app if needed)
 vetro run <name|emoji|id>              # run headless in this terminal (serial; ~. or Ctrl-] to stop)
 vetro shell <name|emoji|id>            # attach terminal to running VM's hvc0 console (~. or Ctrl-] to detach)
 vetro pause <name|emoji|id> [--json]
