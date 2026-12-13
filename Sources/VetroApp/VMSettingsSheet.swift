@@ -114,7 +114,7 @@ struct VMSettingsSheet: View {
             }
           },
           header: {
-            Label("Details", systemImage: "info.circle")
+            Text("Details")
           }
         )
       }
@@ -129,6 +129,7 @@ struct VMSettingsSheet: View {
           dismiss()
           onRequestDelete(vm)
         }
+        .foregroundStyle(.red)
         Spacer()
         Button("Cancel") { dismiss() }
           .keyboardShortcut(.cancelAction)
@@ -142,7 +143,7 @@ struct VMSettingsSheet: View {
       .padding(.horizontal, 20)
       .padding(.vertical, 12)
     }
-    .frame(width: 460, height: 580)
+    .frame(width: 480, height: 640)
     .task(id: vm.state) {
       currentIPAddress = vm.ipAddress
       guard vm.state == .running || vm.state == .paused else { return }

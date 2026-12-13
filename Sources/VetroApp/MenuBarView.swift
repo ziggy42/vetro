@@ -112,18 +112,33 @@ struct VetroMenuBarContent: View {
     manager.vms.filter { !$0.state.isActive }
   }
 
+  private var activeSectionTitle: String {
+    if activeVMs.allSatisfy({ $0.state == .running }) {
+      return "Running"
+    }
+    if activeVMs.allSatisfy({ $0.state == .paused }) {
+      return "Paused"
+    }
+    return "Active"
+  }
+
   var body: some View {
     if manager.vms.isEmpty {
       Text("No machines yet")
     } else {
-      ForEach(activeVMs) { vm in
-        vmSubmenu(for: vm)
+      if !activeVMs.isEmpty {
+        Section(activeSectionTitle) {
+          ForEach(activeVMs) { vm in
+            vmSubmenu(for: vm)
+          }
+        }
       }
-      if !activeVMs.isEmpty && !stoppedVMs.isEmpty {
-        Divider()
-      }
-      ForEach(stoppedVMs) { vm in
-        vmSubmenu(for: vm)
+      if !stoppedVMs.isEmpty {
+        Section("Stopped") {
+          ForEach(stoppedVMs) { vm in
+            vmSubmenu(for: vm)
+          }
+        }
       }
     }
 
@@ -131,7 +146,7 @@ struct VetroMenuBarContent: View {
 
     Button("Show Vetro") { revealManagerWindow() }
     Button("New Machine…") {
-      coordinator.requestManagerPresentation(.newMachine) {
+      coordinator.requestManagerPresentation(.newMachine()) {
         revealManagerWindow()
       }
     }

@@ -61,6 +61,7 @@ struct VMQuickActionsMenuContent: View {
 /// an App-Store-style tinted-to-solid hover CTA rail.
 struct VMRowView: View {
   let vm: VMRuntime
+  var isSelected: Bool = false
   let onAction: (VMRuntime, VMAction) -> Void
 
   @Environment(\.colorScheme) private var colorScheme
@@ -114,6 +115,14 @@ struct VMRowView: View {
     .frame(height: 64)
     .background(rowBackground(shape: pillShape))
     .clipShape(pillShape)
+    .overlay {
+      if isSelected {
+        pillShape.strokeBorder(
+          Color.accentColor.opacity(isDark ? 0.55 : 0.45),
+          lineWidth: 1.25
+        )
+      }
+    }
     .contentShape(pillShape)
     .onHover { isHovered = $0 }
     .onTapGesture { onAction(vm, .open) }
@@ -129,7 +138,13 @@ struct VMRowView: View {
       } else if isActive {
         shape.fill(Color.orange.opacity(isDark ? 0.11 : 0.08))
       }
-      if isHovered {
+      if isSelected {
+        shape.fill(
+          Color.primary.opacity(
+            isActive ? (isDark ? 0.03 : 0.025) : (isDark ? 0.08 : 0.055)
+          )
+        )
+      } else if isHovered {
         shape.fill(
           Color.primary.opacity(
             isActive ? (isDark ? 0.03 : 0.025) : (isDark ? 0.055 : 0.04)

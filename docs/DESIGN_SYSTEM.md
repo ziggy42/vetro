@@ -41,16 +41,18 @@ Vetro separates three focused surfaces (with `tabbingMode = .disallowed` across 
 ### A. Manager Window — Seamless Borderless Canvas
 - Compact default (`480 × 380 pt`, freely resizable) with **zero toolbar hairline** (`titlebarSeparatorStyle = .none`) and hidden titlebar text (`window.titleVisibility = .hidden`, while `.navigationTitle("Vetro")` populates the Window menu and Mission Control).
 - **Right**: Accent-blue **`+ New Machine`** (`⌘N`) capsule with `.sharedBackgroundVisibility(.hidden)` on macOS 26+ (zero double-platter).
+- **Keyboard-first navigation & silent `.iso`/`.img` drop**: `↑`/`↓` moves a refined `1.25 pt` inset accent ring (`Return` starts/opens, `⌘,` opens Settings, `⌘⌫` requests Delete, `Esc` clears selection); dragging an `.iso`/`.img` file over the window reveals an inset `12 pt` Optical Glass accent halo and opens `NewVMSheet` pre-validated with auto-suggested OS name & emoji (**zero** resting chrome).
 - Closing the Manager window keeps running machines alive silently in the Menu Bar tray.
 
 ### B. Dedicated VM Console Window — Grounded Non-Overlapping Chrome
 - Opened per VM (`WindowGroup(for: UUID.self)`, `1120 × 720 pt` default, `.fullScreenPrimary`).
 - Guest operating systems place their top panel at `y = 0`, so guest video never extends behind a translucent toolbar in windowed mode (`titlebarSeparatorStyle = .line`); Full Screen uses `[.fullScreen, .autoHideMenuBar, .autoHideDock, .autoHideToolbar]` for edge-to-edge display.
-- **Layout**: Plain `🐧 Ubuntu Desktop` title on the left (quiet `Paused` subtitle only when paused), completely empty center drag area, and one right-side action cluster (`⏸` Pause/Resume, `⏻▾` Shut Down / Restart / Force Stop, `⚙` Settings).
+- **Layout**: Plain `🐧 Ubuntu Desktop` title on the left (quiet subtitle reserved strictly for `Paused` and transitional states — never `Stopped`), completely empty center drag area, and one unified right-side Liquid Glass action pill (`[⏸/▶ | ⏻▾ | ⚙]`).
+- **Overlays & Stopped Canvas**: Interactive frosted Paused overlay with a clickable accent **`▶ Resume`** capsule; stopped/error canvas frames the machine icon inside a `64 × 64 pt` smoked Optical Glass squircle.
 
 ### C. macOS Menu Bar Tray (`MenuBarExtra`)
 - `18 × 18 pt` monochrome template Sliding Panes icon (`isTemplate = true`).
-- Mirrors the exact quick actions of every Manager `⋯` menu (`VMQuickActionsMenuContent`: `Open`/`Start`, `Pause`/`Resume`, `Shut Down`, `Force Stop`, `Copy IP Address`, `Settings…`, `Show in Finder`, `Delete…`) plus `Show Machines`, `New Machine…`, and `Quit Vetro`.
+- Groups active (`Running` / `Paused` / `Active`) and `Stopped` machines in native SwiftUI sections, mirroring the exact quick actions of every Manager `⋯` menu (`VMQuickActionsMenuContent`: `Open`/`Start`, `Pause`/`Resume`, `Shut Down`, `Force Stop`, `Copy IP Address`, `Settings…`, `Show in Finder`, `Delete…`) plus `Show Vetro`, `New Machine…`, and `Quit Vetro`.
 
 ---
 
@@ -63,9 +65,9 @@ Rows live inside a centered readable column (`maxWidth: 640 pt`, zero toolbar ha
 
 | Element | Radius | Details |
 | --- | --- | --- |
-| **VM List Row Pill** | `12 pt` | `64 pt` height, transparent at rest; subtle hover pill or emerald/amber active wash |
-| **Optical Glass Squircle** | `10 pt` | `38 × 38 pt` icon container on every row (illuminated rim when running/paused) |
-| **Grouped Sheet Well** | `12 pt` | Native macOS `.formStyle(.grouped)` inside `460 × 580 pt` sheets (`NewVMSheet`, `VMSettingsSheet`) |
+| **VM List Row Pill** | `12 pt` | `64 pt` height, transparent at rest; subtle hover pill, `1.25 pt` keyboard selection ring, or emerald/amber active wash |
+| **Optical Glass Squircle** | `10–12 pt` | `38 × 38 pt` icon container on every row (illuminated rim when active) and `48 × 48 pt` sheet emoji picker |
+| **Grouped Sheet Well** | `12 pt` | Native macOS `.formStyle(.grouped)` inside `480 × 500 pt` (`NewVMSheet`, collapsed `Security`) and `480 × 640 pt` (`VMSettingsSheet`, `Details` above the fold) with plain section headers and zero-jargon `Shared` / `Isolated` networking |
 
 Each row stays strictly **2 lines**:
 - **Line 1**: `38 × 38 pt` Optical Glass squircle + VM Name + fixed `74 × 26 pt` App-Store tinted-to-solid hover `▶ Start` / solid `Open` capsule & circular `⋯`.

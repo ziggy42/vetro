@@ -17,30 +17,50 @@ struct NewVMSheet: View {
   @State private var isoError: String?
   @State private var security: VMSecurityConfig = .default
   @State private var errorMessage: String?
+  @State private var autoSuggestedName: String?
 
-  init(manager: VMManager, onCreated: @escaping (VMRuntime) -> Void) {
+  init(
+    manager: VMManager,
+    initialISOPath: URL? = nil,
+    onCreated: @escaping (VMRuntime) -> Void
+  ) {
     self.manager = manager
     self.onCreated = onCreated
     let base = VMConfig.makeDefault()
-    _name = State(initialValue: base.name)
-    _emoji = State(initialValue: base.emoji)
+    var initialName = base.name
+    var initialEmoji = base.emoji
+    var validatedISOPath: String?
+    var initialISOError: String?
+    var suggestedName: String?
+
+    if let url = initialISOPath {
+      do {
+        let validated = try SecurityValidator.validateISOPath(url.path)
+        validatedISOPath = validated.path
+        if let suggestion = Self.suggestIdentity(
+          for: validated.lastPathComponent
+        ) {
+          initialName = suggestion.name
+          initialEmoji = suggestion.emoji
+          suggestedName = suggestion.name
+        }
+      } catch {
+        initialISOError = error.localizedDescription
+      }
+    }
+
+    _name = State(initialValue: initialName)
+    _emoji = State(initialValue: initialEmoji)
     _cpuCount = State(initialValue: base.cpuCount)
     _memoryGiB = State(initialValue: base.memoryGiB)
     _diskSizeGiB = State(initialValue: base.diskSizeGiB)
+    _selectedISOPath = State(initialValue: validatedISOPath)
+    _isoError = State(initialValue: initialISOError)
+    _autoSuggestedName = State(initialValue: suggestedName)
   }
 
   var body: some View {
     VStack(spacing: 0) {
-      HStack {
-        Text("New Machine")
-          .font(.title3.weight(.semibold))
-        Spacer()
-      }
-      .padding(.horizontal, 20)
-      .padding(.vertical, 14)
-
-      Divider()
-
       Form {
         Section {
           MachineIdentityRow(emoji: $emoji, name: $name)
@@ -68,7 +88,7 @@ struct NewVMSheet: View {
             }
           },
           header: {
-            Label("Boot Installer Image", systemImage: "opticaldiscdrive")
+            Text("Installer Image")
           },
           footer: {
             if let isoError {
@@ -85,7 +105,7 @@ struct NewVMSheet: View {
           diskSizeGiB: $diskSizeGiB
         )
 
-        SecuritySectionView(security: $security)
+        SecuritySectionView(security: $security, collapsible: true)
       }
       .formStyle(.grouped)
 
@@ -108,7 +128,7 @@ struct NewVMSheet: View {
       .padding(.horizontal, 20)
       .padding(.vertical, 12)
     }
-    .frame(width: 460, height: 580)
+    .frame(width: 480, height: 500)
   }
 
   private func selectedISORow(path: String) -> some View {
@@ -160,21 +180,39 @@ struct NewVMSheet: View {
     do {
       let validated = try SecurityValidator.validateISOPath(url.path)
       selectedISOPath = validated.path
-      if name == "Ubuntu Desktop" {
-        let lower = validated.lastPathComponent.lowercased()
-        if lower.contains("ubuntu") && lower.contains("server") {
-          name = "Ubuntu Server"
-        } else if lower.contains("fedora") {
-          name = "Fedora Workstation"
-        } else if lower.contains("debian") {
-          name = "Debian Desktop"
-        } else if lower.contains("arch") {
-          name = "Arch Linux"
-        }
+      let canSuggest = name == "Ubuntu Desktop" || name == autoSuggestedName
+      if canSuggest,
+        let suggestion = Self.suggestIdentity(for: validated.lastPathComponent)
+      {
+        name = suggestion.name
+        emoji = suggestion.emoji
+        autoSuggestedName = suggestion.name
       }
     } catch {
       isoError = error.localizedDescription
     }
+  }
+
+  private static func suggestIdentity(
+    for filename: String
+  ) -> (name: String, emoji: String)? {
+    let lower = filename.lowercased()
+    if lower.contains("ubuntu") && lower.contains("server") {
+      return ("Ubuntu Server", "🖥️")
+    }
+    if lower.contains("ubuntu") {
+      return ("Ubuntu Desktop", "🐧")
+    }
+    if lower.contains("fedora") {
+      return ("Fedora Workstation", "🦊")
+    }
+    if lower.contains("debian") {
+      return ("Debian Desktop", "🧪")
+    }
+    if lower.contains("arch") {
+      return ("Arch Linux", "⚡")
+    }
+    return nil
   }
 
   private func createAndStartMachine() {

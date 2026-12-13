@@ -86,30 +86,54 @@ struct MachineIdentityRow: View {
   }
 }
 
-/// Interactive emoji badge button with a curated icon picker popover.
+/// Interactive Optical Glass emoji badge button with a curated picker popover.
 struct EmojiPickerButton: View {
   @Binding var emoji: String
   var size: CGFloat = 48
 
+  @Environment(\.colorScheme) private var colorScheme
   @State private var isPresented = false
+  @State private var isHovered = false
   @State private var customInput = ""
   @State private var validationError: String?
 
   var body: some View {
+    let isDark = colorScheme == .dark
+    let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+    let surface = isDark ? VetroTheme.rgb(0.133, 0.149, 0.188) : Color.white
+    let rim: [Color] =
+      if isHovered || isPresented {
+        [
+          Color.accentColor.opacity(isDark ? 0.55 : 0.45),
+          Color.accentColor.opacity(isDark ? 0.25 : 0.20),
+        ]
+      } else if isDark {
+        [Color.white.opacity(0.18), Color.white.opacity(0.06)]
+      } else {
+        [Color.white.opacity(0.92), Color.black.opacity(0.10)]
+      }
+
     Button(action: { isPresented.toggle() }) {
       Text(emoji)
         .font(.system(size: size * 0.54))
         .frame(width: size, height: size)
-        .background(
-          .quaternary.opacity(0.6),
-          in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-        )
+        .background(surface, in: shape)
         .overlay(
-          RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+          shape.strokeBorder(
+            LinearGradient(colors: rim, startPoint: .top, endPoint: .bottom),
+            lineWidth: (isHovered || isPresented) ? 1.0 : 0.75
+          )
         )
+        .shadow(
+          color: .black.opacity(isDark ? 0.28 : 0.06),
+          radius: isDark ? 4 : 3,
+          y: isDark ? 2 : 1
+        )
+        .contentShape(shape)
     }
     .buttonStyle(.plain)
+    .onHover { isHovered = $0 }
+    .animation(.easeOut(duration: 0.12), value: isHovered)
     .help("Choose machine icon")
     .popover(isPresented: $isPresented, arrowEdge: .bottom) {
       VStack(alignment: .leading, spacing: 12) {
@@ -235,7 +259,7 @@ struct HardwareSectionView: View {
         .pickerStyle(.menu)
       },
       header: {
-        Label("Hardware", systemImage: "cpu")
+        Text("Hardware")
       }
     )
     .disabled(disabled)
@@ -246,56 +270,112 @@ struct HardwareSectionView: View {
 struct SecuritySectionView: View {
   @Binding var security: VMSecurityConfig
   var disabled: Bool = false
+  var collapsible: Bool = false
 
+  @State private var isExpanded = false
   @State private var folderError: String?
 
+  private var securitySummary: String {
+    if security == .default {
+      return "Isolated by default"
+    }
+    var parts: [String] = []
+    if security.clipboardSharing {
+      parts.append("Clipboard on")
+    }
+    if security.hasSharedFolders {
+      let count = security.sharedFolders.count
+      parts.append(count == 1 ? "1 shared folder" : "\(count) shared folders")
+    }
+    if security.networkMode.isIsolated {
+      parts.append("Isolated")
+    }
+    if !security.audioOutputEnabled {
+      parts.append("Audio off")
+    }
+    if security.microphoneEnabled {
+      parts.append("Mic on")
+    }
+    return parts.isEmpty ? "Customized" : parts.joined(separator: " · ")
+  }
+
   var body: some View {
-    Section(
-      content: {
-        Toggle(isOn: $security.clipboardSharing) {
-          Text("Clipboard Sharing")
-          if security.clipboardSharing {
-            Text("Requires spice-vdagent installed inside the machine.")
-          }
-        }
-
-        sharedFoldersContent
-
-        LabeledContent(
-          content: {
-            Picker("Network", selection: $security.networkMode) {
-              ForEach(NetworkMode.allCases, id: \.self) { mode in
-                Text(mode.shortLabel).tag(mode)
-              }
+    Group {
+      if collapsible {
+        Section {
+          DisclosureGroup(isExpanded: $isExpanded) {
+            securityControls
+          } label: {
+            HStack(spacing: 8) {
+              Text("Security")
+                .font(.body.weight(.medium))
+              Spacer(minLength: 8)
+              Text(securitySummary)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
             }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-            .frame(width: 148)
-          },
-          label: {
-            Text("Network")
-            Text(
-              security.networkMode.isIsolated
-                ? "No network interface attached."
-                : "Shares your Mac's internet connection via NAT."
-            )
+            .contentShape(Rectangle())
           }
-        )
-
-        Toggle("Audio Output", isOn: $security.audioOutputEnabled)
-        Toggle("Microphone Input", isOn: $security.microphoneEnabled)
-      },
-      header: {
-        Label("Security", systemImage: "lock.shield")
-      },
-      footer: {
-        if let folderError {
-          Label(folderError, systemImage: "exclamationmark.triangle.fill")
-            .foregroundStyle(.red)
+        } footer: {
+          folderErrorFooter
+        }
+      } else {
+        Section {
+          securityControls
+        } header: {
+          Text("Security")
+        } footer: {
+          folderErrorFooter
         }
       }
-    )
+    }
     .disabled(disabled)
+  }
+
+  @ViewBuilder
+  private var folderErrorFooter: some View {
+    if let folderError {
+      Label(folderError, systemImage: "exclamationmark.triangle.fill")
+        .foregroundStyle(.red)
+    }
+  }
+
+  @ViewBuilder
+  private var securityControls: some View {
+    Toggle(isOn: $security.clipboardSharing) {
+      Text("Clipboard Sharing")
+      if security.clipboardSharing {
+        Text("Requires spice-vdagent installed inside the machine.")
+      }
+    }
+
+    sharedFoldersContent
+
+    LabeledContent(
+      content: {
+        Picker("Network", selection: $security.networkMode) {
+          ForEach(NetworkMode.allCases, id: \.self) { mode in
+            Text(mode.isIsolated ? "Isolated" : "Shared").tag(mode)
+          }
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
+        .frame(width: 152)
+      },
+      label: {
+        Text("Network")
+        Text(
+          security.networkMode.isIsolated
+            ? "No network access."
+            : "Shares your Mac's internet."
+        )
+      }
+    )
+
+    Toggle("Audio Output", isOn: $security.audioOutputEnabled)
+    Toggle("Microphone Input", isOn: $security.microphoneEnabled)
   }
 
   @ViewBuilder

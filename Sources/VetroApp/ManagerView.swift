@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import VetroCore
 
 /// Accent-blue capsule toolbar button that preserves color inside NSToolbar.
@@ -129,8 +130,14 @@ private struct EmptyManagerStageView: View {
 /// rows inside a centered `maxWidth: 640 pt` readable column when populated.
 struct ManagerView: View {
   let manager: VMManager
+  @Binding var selectedVMID: UUID?
+  var isModalPresented: Bool = false
   let onAction: (VMRuntime, VMAction) -> Void
   let onCreateNew: () -> Void
+  let onDropISO: @MainActor (URL) -> Void
+
+  @State private var isDropTargeted = false
+  @FocusState private var isKeyboardFocused: Bool
 
   var body: some View {
     GeometryReader { proxy in
@@ -141,9 +148,32 @@ struct ManagerView: View {
         } else {
           machineListView
         }
+        if isDropTargeted {
+          dropOverlay
+            .transition(.opacity)
+        }
       }
       .frame(width: proxy.size.width, height: proxy.size.height)
+      .animation(.easeOut(duration: 0.14), value: isDropTargeted)
     }
+    .focusable()
+    .focusEffectDisabled()
+    .focused($isKeyboardFocused)
+    .onAppear { isKeyboardFocused = true }
+    .onChange(of: manager.vms.isEmpty) { _, isEmpty in
+      if !isEmpty { isKeyboardFocused = true }
+    }
+    .onChange(of: isModalPresented) { _, presented in
+      if !presented { isKeyboardFocused = true }
+    }
+    .onKeyPress(.downArrow) { moveSelection(delta: 1) }
+    .onKeyPress(.upArrow) { moveSelection(delta: -1) }
+    .onKeyPress(.return) { openSelectedMachine() }
+    .onKeyPress(.escape) { clearSelection() }
+    .onKeyPress(keys: [.delete]) { press in
+      deleteSelectedMachine(press)
+    }
+    .onDrop(of: [.fileURL], isTargeted: $isDropTargeted, perform: handleDrop)
     .navigationTitle("Vetro")
     .toolbarBackground(VetroTheme.canvasBackground, for: .windowToolbar)
     .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
@@ -165,21 +195,143 @@ struct ManagerView: View {
   }
 
   private var machineListView: some View {
-    ScrollView {
-      LazyVStack(spacing: 4) {
-        ForEach(manager.vms) { vm in
-          VMRowView(vm: vm, onAction: onAction)
+    ScrollViewReader { scrollProxy in
+      ScrollView {
+        LazyVStack(spacing: 4) {
+          ForEach(manager.vms) { vm in
+            VMRowView(
+              vm: vm,
+              isSelected: selectedVMID == vm.id,
+              onAction: onAction
+            )
+            .id(vm.id)
+          }
+        }
+        .frame(maxWidth: 640)
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
+        .padding(.bottom, 16)
+        .frame(maxWidth: .infinity)
+        .animation(
+          .spring(response: 0.24, dampingFraction: 0.85),
+          value: manager.vms.map(\.id)
+        )
+      }
+      .onChange(of: selectedVMID) { _, newID in
+        if let newID {
+          withAnimation(.easeOut(duration: 0.14)) {
+            scrollProxy.scrollTo(newID)
+          }
         }
       }
-      .frame(maxWidth: 640)
-      .padding(.horizontal, 12)
-      .padding(.top, 8)
-      .padding(.bottom, 16)
-      .frame(maxWidth: .infinity)
-      .animation(
-        .spring(response: 0.24, dampingFraction: 0.85),
-        value: manager.vms.map(\.id)
-      )
     }
+  }
+
+  private var dropOverlay: some View {
+    let haloShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+    return ZStack {
+      haloShape
+        .fill(Color.accentColor.opacity(0.06))
+        .overlay(
+          haloShape.strokeBorder(
+            Color.accentColor.opacity(0.55),
+            lineWidth: 1.5
+          )
+        )
+        .padding(8)
+
+      HStack(spacing: 8) {
+        Image(systemName: "opticaldiscdrive.fill")
+          .font(.system(size: 13, weight: .semibold))
+          .foregroundStyle(Color.accentColor)
+        Text("Drop to create machine")
+          .font(.system(size: 13, weight: .semibold))
+      }
+      .padding(.horizontal, 14)
+      .padding(.vertical, 8)
+      .background(.ultraThinMaterial, in: Capsule())
+      .overlay(
+        Capsule()
+          .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75)
+      )
+      .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
+    }
+    .allowsHitTesting(false)
+  }
+
+  private func moveSelection(delta: Int) -> KeyPress.Result {
+    let vms = manager.vms
+    guard !vms.isEmpty else { return .ignored }
+    if let currentID = selectedVMID,
+      let index = vms.firstIndex(where: { $0.id == currentID })
+    {
+      let nextIndex = max(0, min(vms.count - 1, index + delta))
+      selectedVMID = vms[nextIndex].id
+    } else {
+      selectedVMID = delta > 0 ? vms.first?.id : vms.last?.id
+    }
+    return .handled
+  }
+
+  private func openSelectedMachine() -> KeyPress.Result {
+    let target: VMRuntime?
+    if let id = selectedVMID, let match = manager.vm(for: id) {
+      target = match
+    } else if manager.vms.count == 1 {
+      target = manager.vms.first
+    } else {
+      target = nil
+    }
+    guard let target else { return .ignored }
+    onAction(target, .open)
+    return .handled
+  }
+
+  private func clearSelection() -> KeyPress.Result {
+    guard selectedVMID != nil else { return .ignored }
+    selectedVMID = nil
+    return .handled
+  }
+
+  private func deleteSelectedMachine(_ press: KeyPress) -> KeyPress.Result {
+    guard press.modifiers == .command,
+      let id = selectedVMID,
+      let target = manager.vm(for: id)
+    else {
+      return .ignored
+    }
+    onAction(target, .delete)
+    return .handled
+  }
+
+  private func handleDrop(providers: [NSItemProvider]) -> Bool {
+    let typeID = UTType.fileURL.identifier
+    guard
+      let provider = providers.first(where: {
+        $0.hasItemConformingToTypeIdentifier(typeID)
+      })
+    else {
+      return false
+    }
+    let onDrop = onDropISO
+    provider.loadItem(forTypeIdentifier: typeID, options: nil) { item, _ in
+      let url: URL?
+      if let data = item as? Data {
+        url = URL(dataRepresentation: data, relativeTo: nil)
+      } else if let fileURL = item as? URL {
+        url = fileURL
+      } else if let nsURL = item as? NSURL {
+        url = nsURL as URL
+      } else {
+        url = nil
+      }
+      guard let url else { return }
+      let ext = url.pathExtension.lowercased()
+      guard ext == "iso" || ext == "img" else { return }
+      Task { @MainActor in
+        onDrop(url)
+      }
+    }
+    return true
   }
 }

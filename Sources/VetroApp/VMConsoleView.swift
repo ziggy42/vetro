@@ -85,6 +85,7 @@ struct VMConsoleView: View {
   @State private var isFullScreen = false
   @State private var wasActiveInConsole = false
   @State private var isRestarting = false
+  @State private var isResumeHovered = false
 
   private var trackedWindow: NSWindow? {
     displayController.hostWindow ?? displayController.vmView?.window
@@ -135,7 +136,7 @@ struct VMConsoleView: View {
     }
     .ignoresSafeArea(.all, edges: isFullScreen ? .top : [])
     .navigationTitle("\(vm.config.emoji) \(vm.config.name)")
-    .navigationSubtitle(vm.state == .running ? "" : vm.state.displayName)
+    .navigationSubtitle(navigationSubtitle)
     .toolbarBackground(VetroTheme.canvasBackground, for: .windowToolbar)
     .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
     .toolbar { consoleToolbar }
@@ -183,8 +184,25 @@ struct VMConsoleView: View {
   // MARK: - Overlays
 
   private var stoppedCanvasView: some View {
-    VStack(spacing: 16) {
-      Text(vm.config.emoji).font(.system(size: 54))
+    let squircle = RoundedRectangle(cornerRadius: 16, style: .continuous)
+
+    return VStack(spacing: 16) {
+      Text(vm.config.emoji)
+        .font(.system(size: 34))
+        .frame(width: 64, height: 64)
+        .background(VetroTheme.rgb(0.133, 0.149, 0.188), in: squircle)
+        .overlay(
+          squircle.strokeBorder(
+            LinearGradient(
+              colors: [Color.white.opacity(0.20), Color.white.opacity(0.06)],
+              startPoint: .top,
+              endPoint: .bottom
+            ),
+            lineWidth: 0.75
+          )
+        )
+        .shadow(color: .black.opacity(0.38), radius: 10, y: 4)
+
       Text(vm.config.name)
         .font(.title2.weight(.semibold))
         .foregroundStyle(.white)
@@ -222,6 +240,7 @@ struct VMConsoleView: View {
   @ViewBuilder
   private var transientStatusOverlay: some View {
     if let message = overlayMessage {
+      let cardShape = RoundedRectangle(cornerRadius: 18, style: .continuous)
       VStack(spacing: 12) {
         if vm.state.isTransitioning {
           ProgressView().controlSize(.regular).tint(.white)
@@ -231,18 +250,56 @@ struct VMConsoleView: View {
             .foregroundStyle(.orange)
         }
         Text(message).font(.headline).foregroundStyle(.white)
+
+        if vm.state == .paused {
+          Button(action: resumePausedMachine) {
+            HStack(spacing: 6) {
+              Image(systemName: "play.fill")
+                .font(.system(size: 11, weight: .semibold))
+              Text("Resume")
+                .font(.system(size: 13, weight: .semibold))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 16)
+            .frame(minWidth: 108, minHeight: 32)
+            .background(
+              Capsule()
+                .fill(Color.accentColor)
+                .overlay(
+                  Capsule()
+                    .fill(Color.white.opacity(isResumeHovered ? 0.14 : 0.0))
+                )
+            )
+            .contentShape(Capsule())
+          }
+          .buttonStyle(.plain)
+          .onHover { isResumeHovered = $0 }
+          .padding(.top, 2)
+        }
       }
       .padding(.horizontal, 28)
       .padding(.vertical, 22)
-      .background(
-        .ultraThinMaterial,
-        in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-      )
+      .background {
+        ZStack {
+          cardShape.fill(.ultraThinMaterial)
+          cardShape.fill(Color.black.opacity(0.35))
+        }
+      }
       .overlay(
-        RoundedRectangle(cornerRadius: 16, style: .continuous)
-          .strokeBorder(Color.white.opacity(0.2), lineWidth: 1)
+        cardShape.strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
       )
-      .allowsHitTesting(false)
+      .shadow(color: .black.opacity(0.35), radius: 16, y: 6)
+      .environment(\.colorScheme, .dark)
+      .allowsHitTesting(vm.state == .paused)
+    }
+  }
+
+  private var navigationSubtitle: String {
+    switch vm.state {
+    case .paused, .starting, .pausing, .resuming, .stopping:
+      return vm.state.displayName
+    case .running, .stopped, .error:
+      return ""
     }
   }
 
@@ -278,29 +335,56 @@ struct VMConsoleView: View {
 
   // MARK: - Toolbar
 
+  private var primaryControlTitle: String {
+    switch vm.state {
+    case .running: return "Pause"
+    case .paused: return "Resume"
+    default: return "Start"
+    }
+  }
+
+  private var primaryControlSymbol: String {
+    vm.state == .running ? "pause.fill" : "play.fill"
+  }
+
+  private var primaryControlHelp: String {
+    switch vm.state {
+    case .running: return "Pause virtual machine"
+    case .paused: return "Resume virtual machine"
+    default: return "Start virtual machine"
+    }
+  }
+
+  private func performPrimaryControl() {
+    switch vm.state {
+    case .running:
+      runAction(when: [.running]) { try await vm.pause() }
+    case .paused:
+      resumePausedMachine()
+    case .stopped, .error:
+      runAction(when: [.stopped, .error]) { try await vm.start() }
+    default:
+      break
+    }
+  }
+
+  private func resumePausedMachine() {
+    runAction(when: [.paused]) {
+      try await vm.resume()
+      displayController.focusDisplay()
+    }
+  }
+
   @ToolbarContentBuilder
   private var consoleToolbar: some ToolbarContent {
     ToolbarItemGroup(placement: .primaryAction) {
-      if vm.state == .paused {
-        Button("Resume", systemImage: "play.fill") {
-          runAction(when: [.paused]) {
-            try await vm.resume()
-            displayController.focusDisplay()
-          }
-        }
-        .help("Resume virtual machine")
-      } else if vm.state == .running {
-        Button("Pause", systemImage: "pause.fill") {
-          runAction(when: [.running]) { try await vm.pause() }
-        }
-        .help("Pause virtual machine")
-      } else {
-        Button("Start", systemImage: "play.fill") {
-          runAction(when: [.stopped, .error]) { try await vm.start() }
-        }
-        .disabled(vm.state.isTransitioning)
-        .help("Start virtual machine")
-      }
+      Button(
+        primaryControlTitle,
+        systemImage: primaryControlSymbol,
+        action: performPrimaryControl
+      )
+      .disabled(vm.state.isTransitioning)
+      .help(primaryControlHelp)
 
       Menu("Power", systemImage: "power") {
         Button("Shut Down", systemImage: "power") {

@@ -3,9 +3,16 @@ import Observation
 import SwiftUI
 import VetroCore
 
+/// Identifies a New Machine sheet presentation, optionally pre-seeded with a
+/// dropped installer image URL.
+struct NewMachineRequest: Identifiable {
+  let id = UUID()
+  let initialISOURL: URL?
+}
+
 /// Deferred modal presentation queued until ManagerWindowView is attached.
 enum PendingManagerPresentation {
-  case newMachine
+  case newMachine(isoURL: URL? = nil)
   case settings(VMRuntime)
   case delete(VMRuntime)
 }
@@ -16,7 +23,8 @@ enum PendingManagerPresentation {
 final class WorkspaceCoordinator {
   let manager: VMManager
 
-  var showNewMachineSheet = false
+  var newMachineRequest: NewMachineRequest?
+  var selectedVMID: UUID?
   var settingsVM: VMRuntime?
   var pendingDeleteVM: VMRuntime?
   var alertError: String?
@@ -31,6 +39,14 @@ final class WorkspaceCoordinator {
 
   var hasActiveVM: Bool {
     manager.vms.contains { $0.state.isActive }
+  }
+
+  var selectedVM: VMRuntime? {
+    selectedVMID.flatMap { manager.vm(for: $0) }
+  }
+
+  var hasOpenManagerModal: Bool {
+    newMachineRequest != nil || settingsVM != nil || pendingDeleteVM != nil
   }
 
   func revealMainWindow() {
@@ -65,8 +81,8 @@ final class WorkspaceCoordinator {
 
   private func apply(_ presentation: PendingManagerPresentation) {
     switch presentation {
-    case .newMachine:
-      showNewMachineSheet = true
+    case .newMachine(let isoURL):
+      newMachineRequest = NewMachineRequest(initialISOURL: isoURL)
     case .settings(let vm):
       settingsVM = vm
     case .delete(let vm):
@@ -161,6 +177,9 @@ final class WorkspaceCoordinator {
 
   func deleteVM(_ vm: VMRuntime) {
     let targetID = vm.id
+    if selectedVMID == targetID {
+      selectedVMID = nil
+    }
     pendingDeleteVM = nil
     run { try await self.manager.deleteVM(id: targetID) }
   }
@@ -409,7 +428,9 @@ struct VetroActions {
   let newMachine: () -> Void
   let openSettings: () -> Void
   let showManager: () -> Void
+  let deleteSelected: () -> Void
   let canOpenSettings: Bool
+  let canDeleteSelected: Bool
 }
 
 private struct VetroActionsKey: FocusedValueKey {
@@ -481,7 +502,7 @@ struct VetroCommands: Commands {
         if let actions {
           actions.newMachine()
         } else {
-          coordinator.requestManagerPresentation(.newMachine) {
+          coordinator.requestManagerPresentation(.newMachine()) {
             revealManager()
           }
         }
@@ -492,7 +513,10 @@ struct VetroCommands: Commands {
       Button("Machine Settings…") {
         if let actions {
           actions.openSettings()
-        } else if let vm = coordinator.manager.vms.first {
+        } else if let vm = coordinator.selectedVM
+          ?? coordinator.manager.vms
+          .first
+        {
           coordinator.requestManagerPresentation(.settings(vm)) {
             revealManager()
           }
@@ -512,6 +536,14 @@ struct VetroCommands: Commands {
         }
       }
       .keyboardShortcut("0", modifiers: .command)
+
+      Divider()
+
+      Button("Delete Machine…", role: .destructive) {
+        actions?.deleteSelected()
+      }
+      .keyboardShortcut(.delete, modifiers: .command)
+      .disabled(!(actions?.canDeleteSelected ?? false))
     }
   }
 
@@ -568,6 +600,8 @@ struct ManagerWindowView: View {
   var body: some View {
     ManagerView(
       manager: manager,
+      selectedVMID: $coordinator.selectedVMID,
+      isModalPresented: coordinator.hasOpenManagerModal,
       onAction: { vm, action in
         coordinator.handleAction(
           vm,
@@ -575,7 +609,12 @@ struct ManagerWindowView: View {
           openConsole: { openWindow(value: $0) }
         )
       },
-      onCreateNew: { coordinator.showNewMachineSheet = true }
+      onCreateNew: {
+        coordinator.newMachineRequest = NewMachineRequest(initialISOURL: nil)
+      },
+      onDropISO: { url in
+        coordinator.newMachineRequest = NewMachineRequest(initialISOURL: url)
+      }
     )
     .background(
       WindowChromeConfigurator(
@@ -584,6 +623,11 @@ struct ManagerWindowView: View {
         enableFullScreenProxy: false
       )
     )
+    .onChange(of: manager.vms.map(\.id)) { _, ids in
+      if let id = coordinator.selectedVMID, !ids.contains(id) {
+        coordinator.selectedVMID = nil
+      }
+    }
     .onAppear {
       if coordinator.onRevealMainWindow == nil {
         coordinator.onRevealMainWindow = { openWindow(id: "main") }
@@ -597,16 +641,28 @@ struct ManagerWindowView: View {
     .focusedSceneValue(
       \.vetroActions,
       VetroActions(
-        newMachine: { coordinator.showNewMachineSheet = true },
+        newMachine: {
+          coordinator.newMachineRequest = NewMachineRequest(initialISOURL: nil)
+        },
         openSettings: {
-          if let vm = manager.vms.first { coordinator.settingsVM = vm }
+          if let vm = coordinator.selectedVM ?? manager.vms.first {
+            coordinator.settingsVM = vm
+          }
         },
         showManager: { openWindow(id: "main") },
-        canOpenSettings: !manager.vms.isEmpty
+        deleteSelected: {
+          if let vm = coordinator.selectedVM {
+            coordinator.pendingDeleteVM = vm
+          }
+        },
+        canOpenSettings: !manager.vms.isEmpty,
+        canDeleteSelected:
+          coordinator.selectedVM != nil && !coordinator.hasOpenManagerModal
       )
     )
-    .sheet(isPresented: $coordinator.showNewMachineSheet) {
-      NewVMSheet(manager: manager) { vm in
+    .sheet(item: $coordinator.newMachineRequest) { request in
+      NewVMSheet(manager: manager, initialISOPath: request.initialISOURL) {
+        vm in
         coordinator.startOrResumeIfNeeded(vm)
         openWindow(value: vm.id)
       }
@@ -697,13 +753,15 @@ struct ConsoleWindowView: View {
       \.vetroActions,
       VetroActions(
         newMachine: {
-          coordinator.requestManagerPresentation(.newMachine) {
+          coordinator.requestManagerPresentation(.newMachine()) {
             openWindow(id: "main")
           }
         },
         openSettings: { showSettings = true },
         showManager: { openWindow(id: "main") },
-        canOpenSettings: vm != nil
+        deleteSelected: {},
+        canOpenSettings: vm != nil,
+        canDeleteSelected: false
       )
     )
     .confirmationDialog(
