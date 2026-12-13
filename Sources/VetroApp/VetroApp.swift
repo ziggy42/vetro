@@ -17,7 +17,7 @@ enum PendingManagerPresentation {
   case delete(VMRuntime)
 }
 
-/// Shared UI state and VM actions bridged across Manager, Consoles, and Tray.
+/// Shared UI state and VM actions bridged across Manager, Consoles, and Dock.
 @MainActor
 @Observable
 final class WorkspaceCoordinator {
@@ -30,15 +30,13 @@ final class WorkspaceCoordinator {
   var alertError: String?
   var isManagerAttached = false
   var onRevealMainWindow: (() -> Void)?
+  var onOpenConsoleWindow: ((UUID) -> Void)?
+  var pendingConsoleVMID: UUID?
 
   private var pendingPresentation: PendingManagerPresentation?
 
   init(manager: VMManager) {
     self.manager = manager
-  }
-
-  var hasActiveVM: Bool {
-    manager.vms.contains { $0.state.isActive }
   }
 
   var selectedVM: VMRuntime? {
@@ -51,7 +49,38 @@ final class WorkspaceCoordinator {
 
   func revealMainWindow() {
     NSApplication.shared.activate(ignoringOtherApps: true)
-    onRevealMainWindow?()
+    if let onRevealMainWindow {
+      onRevealMainWindow()
+    } else {
+      _ = triggerShowMachinesMenuItem(in: NSApplication.shared.mainMenu)
+    }
+  }
+
+  func openConsoleWindow(for vm: VMRuntime) {
+    NSApplication.shared.activate(ignoringOtherApps: true)
+    startOrResumeIfNeeded(vm)
+    if let onOpenConsoleWindow {
+      onOpenConsoleWindow(vm.id)
+    } else {
+      pendingConsoleVMID = vm.id
+      revealMainWindow()
+    }
+  }
+
+  private func triggerShowMachinesMenuItem(in menu: NSMenu?) -> Bool {
+    guard let menu else { return false }
+    menu.delegate?.menuNeedsUpdate?(menu)
+    menu.update()
+    for (index, item) in menu.items.enumerated() {
+      if item.title == "Show Machines" {
+        menu.performActionForItem(at: index)
+        return true
+      }
+      if triggerShowMachinesMenuItem(in: item.submenu) {
+        return true
+      }
+    }
+    return false
   }
 
   func requestManagerPresentation(
@@ -186,7 +215,8 @@ final class WorkspaceCoordinator {
 }
 
 /// Handles macOS desktop activation, IPC server lifecycle, sleep/wake, Dock
-/// reopen, and graceful quit confirmation while keeping VMs alive in the tray.
+/// reopen & right-click menu, and graceful quit confirmation while keeping
+/// running VMs alive when windows close.
 @MainActor
 final class VetroAppDelegate: NSObject, NSApplicationDelegate {
   let manager = VMManager()
@@ -208,6 +238,19 @@ final class VetroAppDelegate: NSObject, NSApplicationDelegate {
     }
     registerSleepWakeObservers()
     NSApplication.shared.activate(ignoringOtherApps: true)
+    ensureMainWindowPresentedOnLaunch()
+  }
+
+  private func ensureMainWindowPresentedOnLaunch() {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+      guard let self else { return }
+      let hasVisibleMain = NSApplication.shared.windows.contains {
+        $0.isVisible && $0.canBecomeMain
+      }
+      if !self.coordinator.isManagerAttached && !hasVisibleMain {
+        self.coordinator.revealMainWindow()
+      }
+    }
   }
 
   func applicationShouldTerminateAfterLastWindowClosed(
@@ -223,6 +266,80 @@ final class VetroAppDelegate: NSObject, NSApplicationDelegate {
       coordinator.revealMainWindow()
     }
     return true
+  }
+
+  func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+    let menu = NSMenu()
+    let activeVMs = manager.vms.filter { $0.state.isActive }
+    let stoppedVMs = manager.vms.filter { !$0.state.isActive }
+
+    for vm in activeVMs {
+      let verb = vm.state == .paused ? "Resume" : "Open"
+      let item = NSMenuItem(
+        title: "\(verb) \(vm.config.emoji) \(vm.config.name)",
+        action: #selector(openMachineFromDock(_:)),
+        keyEquivalent: ""
+      )
+      item.target = self
+      item.representedObject = vm.id
+      menu.addItem(item)
+    }
+
+    if !activeVMs.isEmpty && !stoppedVMs.isEmpty {
+      menu.addItem(.separator())
+    }
+
+    for vm in stoppedVMs {
+      let item = NSMenuItem(
+        title: "Start \(vm.config.emoji) \(vm.config.name)",
+        action: #selector(openMachineFromDock(_:)),
+        keyEquivalent: ""
+      )
+      item.target = self
+      item.representedObject = vm.id
+      menu.addItem(item)
+    }
+
+    if !manager.vms.isEmpty {
+      menu.addItem(.separator())
+    }
+
+    if !coordinator.isManagerAttached {
+      let showItem = NSMenuItem(
+        title: "Show Machines",
+        action: #selector(showMachinesFromDock(_:)),
+        keyEquivalent: ""
+      )
+      showItem.target = self
+      menu.addItem(showItem)
+    }
+
+    let newItem = NSMenuItem(
+      title: "New Machine…",
+      action: #selector(newMachineFromDock(_:)),
+      keyEquivalent: ""
+    )
+    newItem.target = self
+    menu.addItem(newItem)
+
+    return menu
+  }
+
+  @objc private func openMachineFromDock(_ sender: NSMenuItem) {
+    guard let id = sender.representedObject as? UUID,
+      let vm = manager.vm(for: id)
+    else { return }
+    coordinator.openConsoleWindow(for: vm)
+  }
+
+  @objc private func showMachinesFromDock(_ sender: NSMenuItem) {
+    coordinator.revealMainWindow()
+  }
+
+  @objc private func newMachineFromDock(_ sender: NSMenuItem) {
+    coordinator.requestManagerPresentation(.newMachine()) {
+      coordinator.revealMainWindow()
+    }
   }
 
   func applicationWillTerminate(_ notification: Notification) {
@@ -384,6 +501,7 @@ private struct WindowChromeConfigurator: NSViewRepresentable {
     coordinator.desiredTitleVisibility = titleVisibility
     window.styleMask.insert(.resizable)
     window.tabbingMode = .disallowed
+    window.isRestorable = false
     window.backgroundColor = VetroTheme.canvasNSColor
     if window.titleVisibility != titleVisibility {
       window.titleVisibility = titleVisibility
@@ -448,6 +566,10 @@ extension FocusedValues {
 struct VetroApp: App {
   @NSApplicationDelegateAdaptor(VetroAppDelegate.self) private var appDelegate
 
+  init() {
+    UserDefaults.standard.set(false, forKey: "NSQuitAlwaysKeepsWindows")
+  }
+
   var body: some Scene {
     Window("Vetro", id: "main") {
       ManagerWindowView(
@@ -474,16 +596,6 @@ struct VetroApp: App {
     .windowToolbarStyle(.unified)
     .defaultLaunchBehavior(.suppressed)
     .restorationBehavior(.disabled)
-
-    MenuBarExtra {
-      VetroMenuBarContent(
-        manager: appDelegate.manager,
-        coordinator: appDelegate.coordinator
-      )
-    } label: {
-      VetroMenuBarLabel(coordinator: appDelegate.coordinator)
-    }
-    .menuBarExtraStyle(.menu)
   }
 }
 
@@ -527,7 +639,15 @@ struct VetroCommands: Commands {
         !(actions?.canOpenSettings ?? !coordinator.manager.vms.isEmpty)
       )
     }
-    CommandMenu("Machine") {
+    CommandGroup(after: .pasteboard) {
+      Divider()
+      Button("Delete Machine…", role: .destructive) {
+        actions?.deleteSelected()
+      }
+      .keyboardShortcut(.delete, modifiers: .command)
+      .disabled(!(actions?.canDeleteSelected ?? false))
+    }
+    CommandGroup(before: .windowList) {
       Button("Show Machines") {
         if let actions {
           actions.showManager()
@@ -536,20 +656,14 @@ struct VetroCommands: Commands {
         }
       }
       .keyboardShortcut("0", modifiers: .command)
-
       Divider()
-
-      Button("Delete Machine…", role: .destructive) {
-        actions?.deleteSelected()
-      }
-      .keyboardShortcut(.delete, modifiers: .command)
-      .disabled(!(actions?.canDeleteSelected ?? false))
     }
   }
 
   @MainActor
   private func revealManager() {
     coordinator.onRevealMainWindow = { openWindow(id: "main") }
+    coordinator.onOpenConsoleWindow = { openWindow(value: $0) }
     NSApplication.shared.activate(ignoringOtherApps: true)
     openWindow(id: "main")
   }
@@ -629,11 +743,14 @@ struct ManagerWindowView: View {
       }
     }
     .onAppear {
-      if coordinator.onRevealMainWindow == nil {
-        coordinator.onRevealMainWindow = { openWindow(id: "main") }
-      }
+      coordinator.onRevealMainWindow = { openWindow(id: "main") }
+      coordinator.onOpenConsoleWindow = { openWindow(value: $0) }
       coordinator.isManagerAttached = true
       coordinator.flushPendingPresentation()
+      if let id = coordinator.pendingConsoleVMID {
+        coordinator.pendingConsoleVMID = nil
+        openWindow(value: id)
+      }
     }
     .onDisappear {
       coordinator.isManagerAttached = false
@@ -744,6 +861,8 @@ struct ConsoleWindowView: View {
       )
     )
     .onAppear {
+      coordinator.onRevealMainWindow = { openWindow(id: "main") }
+      coordinator.onOpenConsoleWindow = { openWindow(value: $0) }
       if vm == nil { dismiss() }
     }
     .onChange(of: vm == nil) { _, isMissing in

@@ -1,29 +1,19 @@
 import SwiftUI
 import VetroCore
 
-/// User actions originating from a VM row, context menu, or Menu Bar submenu.
+/// User actions originating from a VM row or context menu.
 enum VMAction {
   case open, pause, resume, shutDown, forceStop, copyIP, settings, showInFinder,
     delete
 }
 
-/// Canonical VM quick-action menu shared across the Manager `⋯` button, row
-/// context menu, and macOS Menu Bar tray submenus so actions never drift.
+/// Canonical VM quick-action menu shared across the Manager `⋯` button and
+/// row context menu so actions stay 100% consistent.
 struct VMQuickActionsMenuContent: View {
   let vm: VMRuntime
-  var includePrimaryAction: Bool = false
   let onAction: (VMRuntime, VMAction) -> Void
 
   var body: some View {
-    if includePrimaryAction {
-      if vm.state.isActive {
-        Button("Open", systemImage: "macwindow") { onAction(vm, .open) }
-      } else {
-        Button("Start", systemImage: "play.fill") { onAction(vm, .open) }
-      }
-      Divider()
-    }
-
     if vm.state == .running {
       Button("Pause", systemImage: "pause.fill") { onAction(vm, .pause) }
       Button("Shut Down", systemImage: "power") { onAction(vm, .shutDown) }

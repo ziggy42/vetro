@@ -42,7 +42,8 @@
 - Follow `docs/DESIGN_SYSTEM.md` ("Optical Glass").
 - Compact Manager Window (`Window`, Style A borderless inset-hover rows) +
   dedicated per-VM Console Windows (`WindowGroup(for: UUID.self)`,
-  `tabbingMode = .disallowed`, auto-hiding Full Screen toolbar) + Menu Bar
-  Tray (`MenuBarExtra`, keeping running VMs alive when windows close).
+  `tabbingMode = .disallowed`, auto-hiding Full Screen toolbar) + native Dock
+  right-click menu (`applicationDockMenu`, zero menu bar icon, keeping running
+  VMs alive when windows close).
 - Zero technical jargon or redundant chrome: if an element is painted on
   screen, it must earn its keep.

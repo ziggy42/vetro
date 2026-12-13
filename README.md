@@ -5,8 +5,8 @@ desktop VMs on Apple Silicon using Apple's native `Virtualization.framework`.
 
 Zero third-party dependencies. Pure Swift (`SwiftUI`, `AppKit`,
 `Virtualization`). Compact Optical Glass Manager window, dedicated per-VM
-Console windows, and a macOS Menu Bar tray that keeps running machines alive
-even when windows are closed.
+Console windows, and a native macOS Dock right-click menu — zero menu bar
+clutter, keeping running machines alive even when windows are closed.
 
 ## Security-First Defaults
 

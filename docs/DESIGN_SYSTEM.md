@@ -34,15 +34,15 @@ Vetro's aesthetic draws from precision optics (Leica, Braun, blown glass) and mo
 
 ---
 
-## 3. Window Chrome, Console & Menu Bar Architecture
+## 3. Window Chrome, Console & Dock Architecture
 
-Vetro separates three focused surfaces (with `tabbingMode = .disallowed` across all windows):
+Vetro follows standard multi-window macOS conventions (with `tabbingMode = .disallowed` across all windows and zero menu bar icon clutter):
 
 ### A. Manager Window — Seamless Borderless Canvas
 - Compact default (`480 × 380 pt`, freely resizable) with **zero toolbar hairline** (`titlebarSeparatorStyle = .none`) and hidden titlebar text (`window.titleVisibility = .hidden`, while `.navigationTitle("Vetro")` populates the Window menu and Mission Control).
 - **Right**: Accent-blue **`+ New Machine`** (`⌘N`) capsule with `.sharedBackgroundVisibility(.hidden)` on macOS 26+ (zero double-platter).
 - **Keyboard-first navigation & silent `.iso`/`.img` drop**: `↑`/`↓` moves a refined `1.25 pt` inset accent ring (`Return` starts/opens, `⌘,` opens Settings, `⌘⌫` requests Delete, `Esc` clears selection); dragging an `.iso`/`.img` file over the window reveals an inset `12 pt` Optical Glass accent halo and opens `NewVMSheet` pre-validated with auto-suggested OS name & emoji (**zero** resting chrome).
-- Closing the Manager window keeps running machines alive silently in the Menu Bar tray.
+- Closing the Manager window keeps running machines alive silently in the Dock; clicking the Dock icon or choosing `Window → Show Machines` (`⌘0`) brings the Manager back immediately.
 
 ### B. Dedicated VM Console Window — Grounded Non-Overlapping Chrome
 - Opened per VM (`WindowGroup(for: UUID.self)`, `1120 × 720 pt` default, `.fullScreenPrimary`).
@@ -50,9 +50,9 @@ Vetro separates three focused surfaces (with `tabbingMode = .disallowed` across 
 - **Layout**: Plain `🐧 Ubuntu Desktop` title on the left (quiet subtitle reserved strictly for `Paused` and transitional states — never `Stopped`), completely empty center drag area, and one unified right-side Liquid Glass action pill (`[⏸/▶ | ⏻▾ | ⚙]`).
 - **Overlays & Stopped Canvas**: Interactive frosted Paused overlay with a clickable accent **`▶ Resume`** capsule; stopped/error canvas frames the machine icon inside a `64 × 64 pt` smoked Optical Glass squircle.
 
-### C. macOS Menu Bar Tray (`MenuBarExtra`)
-- `18 × 18 pt` monochrome template Sliding Panes icon (`isTemplate = true`).
-- Groups active (`Running` / `Paused` / `Active`) and `Stopped` machines in native SwiftUI sections, mirroring the exact quick actions of every Manager `⋯` menu (`VMQuickActionsMenuContent`: `Open`/`Start`, `Pause`/`Resume`, `Shut Down`, `Force Stop`, `Copy IP Address`, `Settings…`, `Show in Finder`, `Delete…`) plus `Show Vetro`, `New Machine…`, and `Quit Vetro`.
+### C. Native macOS Dock Menu (`applicationDockMenu`)
+- Always ONE Vetro icon in the Dock regardless of how many Console windows are open (with native macOS window listing and App Exposé).
+- Right-clicking the Dock icon surfaces quick actions for every machine (`Open` / `Resume` active VMs, `Start` stopped VMs), `Show Machines` when the Manager window is closed, and `New Machine…`.
 
 ---
 
