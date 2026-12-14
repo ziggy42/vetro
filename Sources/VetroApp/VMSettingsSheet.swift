@@ -163,7 +163,7 @@ struct VMSettingsSheet: View {
     }
     .task(id: vm.state) {
       await vm.refreshIPAddress()
-      guard vm.state == .running || vm.state == .paused else { return }
+      guard vm.isGuestUp else { return }
       while !Task.isCancelled {
         try? await Task.sleep(for: .seconds(3))
         guard !Task.isCancelled else { break }

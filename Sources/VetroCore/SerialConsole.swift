@@ -170,6 +170,31 @@ public final class SerialConsole: @unchecked Sendable {
     }
   }
 
+  /// Reserves the console for an in-process client over a `socketpair` and
+  /// bridges it on a background queue. Returns the caller's end, which the
+  /// caller owns and closes; closing it ends the bridge and the reservation.
+  public func attachLocalClient() throws -> Int32 {
+    try reserveClient()
+    var pair: [Int32] = [-1, -1]
+    guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else {
+      let err = POSIXIO.errorString()
+      releaseReservation()
+      throw VetroError.operation("socketpair failed: \(err)")
+    }
+    let (bridgeFD, clientFD) = (pair[0], pair[1])
+    for fd in pair { IPCSocketIO.configureSocket(fd: fd, timeoutSeconds: 0) }
+    IPCSocketIO.setTimeouts(
+      fd: bridgeFD,
+      receiveSeconds: 0,
+      sendSeconds: IPCConstants.consoleWriteTimeoutSeconds
+    )
+    DispatchQueue.global().async {
+      self.bridgeReservedClient(fd: bridgeFD)
+      Darwin.close(bridgeFD)
+    }
+    return clientFD
+  }
+
   public func close() {
     let (clientFD, source): (Int32, DispatchSourceRead?) = state.withLock { s in
       guard !s.isClosed else { return (-1, nil) }

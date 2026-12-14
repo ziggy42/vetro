@@ -396,116 +396,6 @@ final class VetroAppDelegate: NSObject, NSApplicationDelegate {
   }
 }
 
-/// Forwarding NSWindowDelegate for Console windows that auto-hides the toolbar,
-/// menu bar, and Dock in Full Screen and reports Full Screen state & animation
-/// transitions directly.
-private final class FullScreenToolbarDelegateProxy: NSObject, NSWindowDelegate {
-  nonisolated(unsafe) weak var upstream: (any NSWindowDelegate)?
-  let onFullScreenChanged: @MainActor (Bool) -> Void
-  let onTransitionChanged: @MainActor (Bool) -> Void
-
-  init(
-    upstream: (any NSWindowDelegate)?,
-    onFullScreenChanged: @escaping @MainActor (Bool) -> Void,
-    onTransitionChanged: @escaping @MainActor (Bool) -> Void
-  ) {
-    self.upstream = upstream
-    self.onFullScreenChanged = onFullScreenChanged
-    self.onTransitionChanged = onTransitionChanged
-    super.init()
-  }
-
-  override func responds(to aSelector: Selector!) -> Bool {
-    aSelector
-      == #selector(
-        NSWindowDelegate.window(_:willUseFullScreenPresentationOptions:)
-      )
-      || aSelector == #selector(NSWindowDelegate.windowWillEnterFullScreen(_:))
-      || aSelector == #selector(NSWindowDelegate.windowDidEnterFullScreen(_:))
-      || aSelector
-        == #selector(NSWindowDelegate.windowDidFailToEnterFullScreen(_:))
-      || aSelector == #selector(NSWindowDelegate.windowWillExitFullScreen(_:))
-      || aSelector == #selector(NSWindowDelegate.windowDidExitFullScreen(_:))
-      || aSelector
-        == #selector(NSWindowDelegate.windowDidFailToExitFullScreen(_:))
-      || super.responds(to: aSelector)
-      || (upstream?.responds(to: aSelector) ?? false)
-  }
-
-  override func forwardingTarget(for aSelector: Selector!) -> Any? {
-    if let upstream, upstream.responds(to: aSelector) { return upstream }
-    return super.forwardingTarget(for: aSelector)
-  }
-
-  func window(
-    _ window: NSWindow,
-    willUseFullScreenPresentationOptions proposedOptions:
-      NSApplication.PresentationOptions
-  ) -> NSApplication.PresentationOptions {
-    var options =
-      upstream?.window?(
-        window,
-        willUseFullScreenPresentationOptions: proposedOptions
-      ) ?? proposedOptions
-    options.formUnion([
-      .fullScreen, .autoHideMenuBar, .autoHideDock, .autoHideToolbar,
-    ])
-    return options
-  }
-
-  func windowWillEnterFullScreen(_ notification: Notification) {
-    upstream?.windowWillEnterFullScreen?(notification)
-    let notifyFullScreen = onFullScreenChanged
-    let notifyTransition = onTransitionChanged
-    MainActor.assumeIsolated {
-      notifyTransition(true)
-      notifyFullScreen(true)
-    }
-  }
-
-  func windowDidEnterFullScreen(_ notification: Notification) {
-    upstream?.windowDidEnterFullScreen?(notification)
-    let notifyFullScreen = onFullScreenChanged
-    let notifyTransition = onTransitionChanged
-    MainActor.assumeIsolated {
-      notifyFullScreen(true)
-      notifyTransition(false)
-    }
-  }
-
-  func windowDidFailToEnterFullScreen(_ window: NSWindow) {
-    upstream?.windowDidFailToEnterFullScreen?(window)
-    let notifyFullScreen = onFullScreenChanged
-    let notifyTransition = onTransitionChanged
-    MainActor.assumeIsolated {
-      notifyFullScreen(false)
-      notifyTransition(false)
-    }
-  }
-
-  func windowWillExitFullScreen(_ notification: Notification) {
-    upstream?.windowWillExitFullScreen?(notification)
-    let notifyTransition = onTransitionChanged
-    MainActor.assumeIsolated { notifyTransition(true) }
-  }
-
-  func windowDidExitFullScreen(_ notification: Notification) {
-    upstream?.windowDidExitFullScreen?(notification)
-    let notifyFullScreen = onFullScreenChanged
-    let notifyTransition = onTransitionChanged
-    MainActor.assumeIsolated {
-      notifyFullScreen(false)
-      notifyTransition(false)
-    }
-  }
-
-  func windowDidFailToExitFullScreen(_ window: NSWindow) {
-    upstream?.windowDidFailToExitFullScreen?(window)
-    let notifyTransition = onTransitionChanged
-    MainActor.assumeIsolated { notifyTransition(false) }
-  }
-}
-
 /// Lightweight KVO-free accessor for the Manager window ensuring seamless
 /// canvas background, zero titlebar separator, background-area dragging, and
 /// passive mouse-down clearing of any active keyboard focus ring.
@@ -567,63 +457,93 @@ private struct ManagerWindowAccessor: NSViewRepresentable {
   }
 }
 
-/// Minimal Console-only NSViewRepresentable installing Full Screen toolbar
-/// auto-hide behavior and clean teardown guarding against late attachment.
+/// Console window hook reporting Full Screen state and transitions from
+/// `NSWindow` notifications. AppKit only reports a failed transition to the
+/// window delegate (which SwiftUI owns), so a watchdog resyncs from the
+/// window's real style mask if a transition never completes.
 private struct ConsoleWindowAccessor: NSViewRepresentable {
   let onFullScreenChanged: @MainActor (Bool) -> Void
   let onTransitionChanged: @MainActor (Bool) -> Void
 
   @MainActor
   final class Coordinator {
-    var delegateProxy: FullScreenToolbarDelegateProxy?
-    weak var observedWindow: NSWindow?
-    var isDismantled = false
+    weak var window: NSWindow?
+    var observers: [any NSObjectProtocol] = []
+    var watchdog: Task<Void, Never>?
+
+    func detach() {
+      observers.forEach(NotificationCenter.default.removeObserver)
+      observers = []
+      watchdog?.cancel()
+      watchdog = nil
+      window = nil
+    }
+  }
+
+  /// Plain view reporting the window it is attached to.
+  final class AttachView: NSView {
+    var onWindow: ((NSWindow) -> Void)?
+
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      if let window { onWindow?(window) }
+    }
   }
 
   func makeCoordinator() -> Coordinator { Coordinator() }
 
-  func makeNSView(context: Context) -> NSView {
-    let view = NSView()
-    DispatchQueue.main.async {
-      attach(to: view.window, coordinator: context.coordinator)
-    }
+  func makeNSView(context: Context) -> AttachView {
+    let view = AttachView()
+    let coordinator = context.coordinator
+    view.onWindow = { attach(to: $0, coordinator: coordinator) }
     return view
   }
 
-  func updateNSView(_ nsView: NSView, context: Context) {
-    attach(to: nsView.window, coordinator: context.coordinator)
+  func updateNSView(_ nsView: AttachView, context: Context) {}
+
+  static func dismantleNSView(_ nsView: AttachView, coordinator: Coordinator) {
+    nsView.onWindow = nil
+    coordinator.detach()
   }
 
-  static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
-    coordinator.isDismantled = true
-    let window = nsView.window ?? coordinator.observedWindow
-    if let window, let proxy = coordinator.delegateProxy,
-      window.delegate === proxy
-    {
-      window.delegate = proxy.upstream
-    }
-    coordinator.delegateProxy = nil
-    coordinator.observedWindow = nil
-  }
-
-  @MainActor
-  private func attach(to window: NSWindow?, coordinator: Coordinator) {
-    guard !coordinator.isDismantled, let window else { return }
+  private func attach(to window: NSWindow, coordinator: Coordinator) {
+    guard coordinator.window !== window else { return }
+    coordinator.detach()
+    coordinator.window = window
     window.isRestorable = false
     window.titlebarSeparatorStyle = .line
-    if coordinator.observedWindow !== window {
-      coordinator.observedWindow = window
-      onFullScreenChanged(window.styleMask.contains(.fullScreen))
+
+    let fullScreen = onFullScreenChanged
+    let transition = onTransitionChanged
+    let settle: @MainActor () -> Void = { [weak window, weak coordinator] in
+      coordinator?.watchdog?.cancel()
+      coordinator?.watchdog = nil
+      fullScreen(window?.styleMask.contains(.fullScreen) ?? false)
+      transition(false)
     }
-    if !(window.delegate is FullScreenToolbarDelegateProxy) {
-      let proxy = FullScreenToolbarDelegateProxy(
-        upstream: window.delegate,
-        onFullScreenChanged: onFullScreenChanged,
-        onTransitionChanged: onTransitionChanged
-      )
-      coordinator.delegateProxy = proxy
-      window.delegate = proxy
+    let begin: @MainActor (Bool) -> Void = { [weak coordinator] entering in
+      transition(true)
+      if entering { fullScreen(true) }
+      coordinator?.watchdog?.cancel()
+      coordinator?.watchdog = Task { @MainActor in
+        try? await Task.sleep(for: .seconds(3))
+        if !Task.isCancelled { settle() }
+      }
     }
+    let handlers: [(Notification.Name, @MainActor () -> Void)] = [
+      (NSWindow.willEnterFullScreenNotification, { begin(true) }),
+      (NSWindow.willExitFullScreenNotification, { begin(false) }),
+      (NSWindow.didEnterFullScreenNotification, settle),
+      (NSWindow.didExitFullScreenNotification, settle),
+    ]
+    coordinator.observers = handlers.map { name, handler in
+      NotificationCenter.default.addObserver(
+        forName: name,
+        object: window,
+        queue: .main
+      ) { _ in MainActor.assumeIsolated(handler) }
+    }
+    fullScreen(window.styleMask.contains(.fullScreen))
   }
 }
 
@@ -1023,6 +943,7 @@ struct ConsoleWindowView: View {
       }
     }
     .containerBackground(VetroTheme.consoleBackdrop, for: .window)
+    .windowToolbarFullScreenVisibility(.onHover)
     .background(
       ConsoleWindowAccessor(
         onFullScreenChanged: { isFullScreen = $0 },
