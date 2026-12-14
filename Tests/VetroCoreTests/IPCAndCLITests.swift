@@ -591,49 +591,30 @@ struct IPCAndCLITests {
 
     // The very first block counts (real dhcpd_leases files start with `{`).
     #expect(
-      DHCPResolver.parseIPAddress(
-        forMAC: "02:a4:0b:c0:01:02",
-        in: "{\n\tip_address=192.168.64.7\n\thw_address=1,2,a4,b,c0,1,2\n}",
+      DHCPResolver.parseLeases(
+        "{\n\tip_address=192.168.64.7\n\thw_address=1,2,a4,b,c0,1,2\n}",
         now: now
-      ) == "192.168.64.7"
+      )["02:a4:0b:c0:01:02"] == "192.168.64.7"
     )
     // Picks latest non-expired lease and normalizes stripped leading zeroes.
     #expect(
-      DHCPResolver.parseIPAddress(
-        forMAC: "02:A4:0B:C0:01:02",
-        in: leases,
-        now: now
-      ) == "192.168.64.9"
+      DHCPResolver.parseLeases(leases, now: now)["02:a4:0b:c0:01:02"]
+        == "192.168.64.9"
     )
     // Handles colon-delimited macOS hw_address format too.
     #expect(
-      DHCPResolver.parseIPAddress(
-        forMAC: "0a:0b:0c:0d:0e:0f",
-        in: leases,
-        now: now
-      ) == "192.168.64.12"
+      DHCPResolver.parseLeases(leases, now: now)["0a:0b:0c:0d:0e:0f"]
+        == "192.168.64.12"
     )
     // Rejects invalid IPv4 strings, expired leases, and missing MACs.
     #expect(
-      DHCPResolver.parseIPAddress(
-        forMAC: "cc:dd:ee:ff:00:11",
-        in: leases,
-        now: now
-      ) == nil
+      DHCPResolver.parseLeases(leases, now: now)["cc:dd:ee:ff:00:11"] == nil
     )
     #expect(
-      DHCPResolver.parseIPAddress(
-        forMAC: "aa:bb:cc:dd:ee:ff",
-        in: leases,
-        now: now
-      ) == nil
+      DHCPResolver.parseLeases(leases, now: now)["aa:bb:cc:dd:ee:ff"] == nil
     )
     #expect(
-      DHCPResolver.parseIPAddress(
-        forMAC: "11:22:33:44:55:66",
-        in: leases,
-        now: now
-      ) == nil
+      DHCPResolver.parseLeases(leases, now: now)["11:22:33:44:55:66"] == nil
     )
   }
 
@@ -695,15 +676,15 @@ struct IPCAndCLITests {
     )
 
     #expect(
-      DHCPResolver.parseARPTable(forMAC: "ba:0b:ea:31:ce:94", in: table)
+      DHCPResolver.parseARPTable(table)["ba:0b:ea:31:ce:94"]
         == "192.168.64.9"
     )
     #expect(
-      DHCPResolver.parseARPTable(forMAC: "02:11:22:33:44:55", in: table)
+      DHCPResolver.parseARPTable(table)["02:11:22:33:44:55"]
         == "192.168.64.2"
     )
     #expect(
-      DHCPResolver.parseARPTable(forMAC: "ff:ee:dd:cc:bb:aa", in: table) == nil
+      DHCPResolver.parseARPTable(table)["ff:ee:dd:cc:bb:aa"] == nil
     )
 
     // Whole-table parse maps every entry; a later duplicate MAC never
@@ -726,16 +707,12 @@ struct IPCAndCLITests {
 
     // Truncated or zero-length routing headers must fail safely without traps.
     #expect(
-      DHCPResolver.parseARPTable(
-        forMAC: "ba:0b:ea:31:ce:94",
-        in: Data([0x00, 0x00, 0x01, 0x02])
-      ) == nil
+      DHCPResolver.parseARPTable(Data([0x00, 0x00, 0x01, 0x02])).isEmpty
     )
     #expect(
       DHCPResolver.parseARPTable(
-        forMAC: "ba:0b:ea:31:ce:94",
-        in: table.prefix(MemoryLayout<rt_msghdr>.size + 8)
-      ) == nil
+        table.prefix(MemoryLayout<rt_msghdr>.size + 8)
+      ).isEmpty
     )
   }
 

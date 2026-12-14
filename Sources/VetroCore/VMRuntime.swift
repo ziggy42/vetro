@@ -30,10 +30,6 @@ public final class VMRuntime: NSObject, Identifiable {
     config.isoPath.map { URL(fileURLWithPath: $0).lastPathComponent }
   }
 
-  public var isISOMissing: Bool {
-    config.isoPath.map { !FileManager.default.fileExists(atPath: $0) } ?? false
-  }
-
   public func refreshExternalLockState() {
     isLockedExternally = !state.isActive && store.isLocked(id: id)
   }
@@ -676,14 +672,6 @@ public enum DHCPResolver: Sendable {
     return nil
   }
 
-  /// Pure parser over a `sysctl(NET_RT_FLAGS, RTF_LLINFO)` routing buffer.
-  internal static func parseARPTable(
-    forMAC macAddress: String,
-    in buffer: Data
-  ) -> String? {
-    normalizeMAC(macAddress).flatMap { parseARPTable(buffer)[$0] }
-  }
-
   /// Maps normalized MAC -> IPv4 for every link-layer entry in `buffer`,
   /// keeping the first entry seen for each MAC.
   internal static func parseARPTable(_ buffer: Data) -> [String: String] {
@@ -740,14 +728,6 @@ public enum DHCPResolver: Sendable {
       }
     }
     return table
-  }
-
-  public static func parseIPAddress(
-    forMAC macAddress: String,
-    in leasesText: String,
-    now: Date = Date()
-  ) -> String? {
-    normalizeMAC(macAddress).flatMap { parseLeases(leasesText, now: now)[$0] }
   }
 
   /// Maps normalized MAC -> IPv4 of its latest unexpired lease.

@@ -308,9 +308,17 @@ struct VMConsoleView: View {
           Button("Pause", systemImage: "pause.fill") {
             runAction(when: [.running]) { try await vm.pause() }
           }
+        } else if vm.state == .paused {
+          Button(
+            "Resume", systemImage: "play.fill", action: resumePausedMachine
+          )
+        }
+        if vm.isGuestUp {
           Button("Restart", systemImage: "arrow.clockwise") {
             restartMachine()
           }
+        }
+        if vm.state == .running {
           Button("Shut Down", systemImage: "power") {
             do {
               try vm.requestStop()
@@ -318,31 +326,12 @@ struct VMConsoleView: View {
               onError(error.localizedDescription)
             }
           }
-
-          Divider()
-
-          Button("Force Stop", systemImage: "stop.circle", role: .destructive) {
-            runAction { try await vm.forceStop() }
-          }
-        } else if vm.state == .paused {
-          Button(
-            "Resume", systemImage: "play.fill", action: resumePausedMachine
-          )
-          Button("Restart", systemImage: "arrow.clockwise") {
-            restartMachine()
-          }
-
-          Divider()
-
-          Button("Force Stop", systemImage: "stop.circle", role: .destructive) {
-            runAction { try await vm.forceStop() }
-          }
-        } else {
-          Button("Force Stop", systemImage: "stop.circle", role: .destructive) {
-            runAction { try await vm.forceStop() }
-          }
-          .disabled(!vm.state.isActive)
         }
+        if vm.isGuestUp { Divider() }
+        Button("Force Stop", systemImage: "stop.circle", role: .destructive) {
+          runAction { try await vm.forceStop() }
+        }
+        .disabled(!vm.state.isActive)
       }
       .help("Machine power actions")
 
