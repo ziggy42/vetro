@@ -156,7 +156,7 @@ struct CLIAndRuntimeHelpersTests {
     // The console stays exclusive while the local client is attached.
     #expect(throws: VetroError.self) { try console.attachLocalClient() }
 
-    var flags = fcntl(fd, F_GETFD)
+    let flags = fcntl(fd, F_GETFD)
     #expect(flags >= 0 && (flags & FD_CLOEXEC) != 0)
 
     // Wait for the background bridge to attach, then guest output flows.
@@ -185,7 +185,6 @@ struct CLIAndRuntimeHelpersTests {
 
     // Closing our end ends the bridge and frees the reservation.
     Darwin.close(fd)
-    flags = 0
     let freed = VetroCLI.waitUntil(
       timeout: .seconds(3),
       every: .milliseconds(20)
@@ -231,6 +230,15 @@ struct CLIAndRuntimeHelpersTests {
     )
     let elapsed = ContinuousClock.now - start
     #expect(elapsed >= .milliseconds(120) && elapsed < .seconds(2))
+
+    // An interval longer than the timeout still returns at the deadline.
+    let clampStart = ContinuousClock.now
+    #expect(
+      !VetroCLI.waitUntil(timeout: .milliseconds(50), every: .seconds(5)) {
+        false
+      }
+    )
+    #expect(ContinuousClock.now - clampStart < .seconds(1))
 
     var calls = 0
     #expect(

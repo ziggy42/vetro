@@ -363,7 +363,8 @@ struct VetroCLI {
       resp.ok, let vm = resp.vm, vm.state.isActive
     {
       throw VetroError.operation(
-        "'\(vm.name)' is already \(vm.state) in Vetro.app; stop it there first"
+        "'\(vm.name)' is already \(vm.state.rawValue) in Vetro.app; "
+          + "stop it there first"
       )
     }
 
@@ -487,7 +488,7 @@ struct VetroCLI {
   }
 
   /// Re-checks `condition` every `interval` until it holds or `timeout`
-  /// elapses. Returns whether it held.
+  /// elapses (never sleeping past the deadline). Returns whether it held.
   static func waitUntil(
     timeout: Duration,
     every interval: Duration,
@@ -495,8 +496,9 @@ struct VetroCLI {
   ) -> Bool {
     let deadline = ContinuousClock.now + timeout
     while !condition() {
-      guard ContinuousClock.now < deadline else { return false }
-      Thread.sleep(forTimeInterval: interval / .seconds(1))
+      let remaining = deadline - .now
+      guard remaining > .zero else { return false }
+      Thread.sleep(forTimeInterval: min(interval, remaining) / .seconds(1))
     }
     return true
   }

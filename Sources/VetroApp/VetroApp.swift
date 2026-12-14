@@ -522,10 +522,11 @@ private struct ConsoleWindowAccessor: NSViewRepresentable {
       transition(false)
     }
     let begin: @MainActor (Bool) -> Void = { [weak coordinator] entering in
+      guard let coordinator else { return }
       transition(true)
       if entering { fullScreen(true) }
-      coordinator?.watchdog?.cancel()
-      coordinator?.watchdog = Task { @MainActor in
+      coordinator.watchdog?.cancel()
+      coordinator.watchdog = Task { @MainActor in
         try? await Task.sleep(for: .seconds(3))
         if !Task.isCancelled { settle() }
       }
@@ -543,7 +544,12 @@ private struct ConsoleWindowAccessor: NSViewRepresentable {
         queue: .main
       ) { _ in MainActor.assumeIsolated(handler) }
     }
-    fullScreen(window.styleMask.contains(.fullScreen))
+    // Report the initial state after this attachment pass: mutating SwiftUI
+    // state from inside `viewDidMoveToWindow` warns about modifying state
+    // during a view update.
+    DispatchQueue.main.async { [weak window] in
+      fullScreen(window?.styleMask.contains(.fullScreen) ?? false)
+    }
   }
 }
 
