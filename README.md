@@ -3,7 +3,7 @@
 A macOS app to run ARM64 Linux virtual machines. Includes a CLI designed for
 humans and agents.
 
-No dependencies, no background daemons, ~2 MB download, pure Swift — built
+No dependencies, no background daemons, ~2 MB download, pure Swift, built
 directly on Apple's
 [Virtualization framework](https://developer.apple.com/documentation/virtualization).
 
