@@ -60,14 +60,16 @@ struct IPCAndCLITests {
     )
     let createdConfig = try store.create(try params.makeConfig())
     let refreshCreate = try await Task.detached {
-      try client.send(IPCRequest(command: .refresh))
+      try #require(try client.sendIfRunning(IPCRequest(command: .refresh)))
     }.value
     #expect(refreshCreate.ok)
     #expect(manager.vms.count == 1)
 
     // Info by case-insensitive name.
     let infoByName = try await Task.detached {
-      try client.send(IPCRequest(command: .info, identifier: "agent box"))
+      try #require(
+        try client.sendIfRunning(
+          IPCRequest(command: .info, identifier: "agent box")))
     }.value
     #expect(infoByName.ok)
     #expect(infoByName.vm?.id == createdConfig.id)
@@ -76,16 +78,19 @@ struct IPCAndCLITests {
 
     // Info by UUID.
     let infoByID = try await Task.detached {
-      try client.send(
-        IPCRequest(command: .info, identifier: createdConfig.id.uuidString)
-      )
+      try #require(
+        try client.sendIfRunning(
+          IPCRequest(command: .info, identifier: createdConfig.id.uuidString)
+        ))
     }.value
     #expect(infoByID.ok)
     #expect(infoByID.vm?.name == "Agent Box")
 
     // Eject ISO via IPC `.ejectISO`.
     let ejectResp = try await Task.detached {
-      try client.send(IPCRequest(command: .ejectISO, identifier: "Agent Box"))
+      try #require(
+        try client.sendIfRunning(
+          IPCRequest(command: .ejectISO, identifier: "Agent Box")))
     }.value
     #expect(ejectResp.ok)
     #expect(ejectResp.vm?.isoPath == nil)
@@ -102,12 +107,14 @@ struct IPCAndCLITests {
     )
     try store.save(editedConfig)
     let refreshUpdate = try await Task.detached {
-      try client.send(IPCRequest(command: .refresh))
+      try #require(try client.sendIfRunning(IPCRequest(command: .refresh)))
     }.value
     #expect(refreshUpdate.ok)
 
     let updatedResp = try await Task.detached {
-      try client.send(IPCRequest(command: .info, identifier: "Agent Box 2"))
+      try #require(
+        try client.sendIfRunning(
+          IPCRequest(command: .info, identifier: "Agent Box 2")))
     }.value
     let updatedVM = try #require(updatedResp.vm)
     #expect(updatedVM.name == "Agent Box 2")
@@ -118,7 +125,7 @@ struct IPCAndCLITests {
     // Delete via VMStore and sync over `.refresh`.
     try store.delete(id: createdConfig.id)
     let refreshDelete = try await Task.detached {
-      try client.send(IPCRequest(command: .refresh))
+      try #require(try client.sendIfRunning(IPCRequest(command: .refresh)))
     }.value
     #expect(refreshDelete.ok)
     #expect(manager.vms.isEmpty)
@@ -160,7 +167,7 @@ struct IPCAndCLITests {
 
     let client = IPCClient(socketURL: store.socketURL)
     let resp = try await Task.detached {
-      try client.send(IPCRequest(command: .list))
+      try #require(try client.sendIfRunning(IPCRequest(command: .list)))
     }.value
     #expect(resp.ok)
   }
@@ -243,7 +250,7 @@ struct IPCAndCLITests {
     let client = IPCClient(socketURL: store.socketURL)
     do {
       let resp = try await Task.detached {
-        try client.send(IPCRequest(command: .list))
+        try #require(try client.sendIfRunning(IPCRequest(command: .list)))
       }.value
       #expect(!resp.ok)
       #expect(resp.error?.contains("unauthorized") == true)
@@ -276,19 +283,20 @@ struct IPCAndCLITests {
 
     let client = IPCClient(socketURL: store.socketURL)
     let resp = try await Task.detached {
-      try client.send(
-        IPCRequest(
-          command: .info,
-          identifier: String(repeating: "a", count: 256)
-        )
-      )
+      try #require(
+        try client.sendIfRunning(
+          IPCRequest(
+            command: .info,
+            identifier: String(repeating: "a", count: 256)
+          )
+        ))
     }.value
     #expect(!resp.ok)
     #expect(resp.error?.contains("exceeds maximum size") == true)
 
     // Server remains healthy for subsequent valid requests.
     let okResp = try await Task.detached {
-      try client.send(IPCRequest(command: .list))
+      try #require(try client.sendIfRunning(IPCRequest(command: .list)))
     }.value
     #expect(okResp.ok)
   }

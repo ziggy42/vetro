@@ -3,34 +3,14 @@ import VetroCore
 
 /// Parameters for `vetro create`.
 struct CreateVMParams: Sendable, Equatable {
-  let name: String
-  let emoji: String?
+  var name: String
+  var emoji: String? = nil
   var isoPath: String
-  let cpuCount: Int?
-  let memoryGiB: Int?
-  let diskSizeGiB: Int?
-  let clipboardSharing: Bool?
-  let networkMode: NetworkMode?
-
-  init(
-    name: String,
-    emoji: String? = nil,
-    isoPath: String,
-    cpuCount: Int? = nil,
-    memoryGiB: Int? = nil,
-    diskSizeGiB: Int? = nil,
-    clipboardSharing: Bool? = nil,
-    networkMode: NetworkMode? = nil
-  ) {
-    self.name = name
-    self.emoji = emoji
-    self.isoPath = isoPath
-    self.cpuCount = cpuCount
-    self.memoryGiB = memoryGiB
-    self.diskSizeGiB = diskSizeGiB
-    self.clipboardSharing = clipboardSharing
-    self.networkMode = networkMode
-  }
+  var cpuCount: Int? = nil
+  var memoryGiB: Int? = nil
+  var diskSizeGiB: Int? = nil
+  var clipboardSharing: Bool? = nil
+  var networkMode: NetworkMode? = nil
 
   func makeConfig() throws -> VMConfig {
     let iso = try SecurityValidator.validateISOPath(isoPath)
@@ -51,57 +31,20 @@ struct CreateVMParams: Sendable, Equatable {
 
 /// Parameters for `vetro set`.
 struct UpdateVMParams: Sendable, Equatable {
-  var name: String?
-  var emoji: String?
-  var cpuCount: Int?
-  var memoryGiB: Int?
-  var diskSizeGiB: Int?
-  var isoPath: String?
-  var ejectISO: Bool
-  var clipboardSharing: Bool?
-  var networkMode: NetworkMode?
-  var audioOutputEnabled: Bool?
-  var microphoneEnabled: Bool?
+  var name: String? = nil
+  var emoji: String? = nil
+  var cpuCount: Int? = nil
+  var memoryGiB: Int? = nil
+  var diskSizeGiB: Int? = nil
+  var isoPath: String? = nil
+  var ejectISO = false
+  var clipboardSharing: Bool? = nil
+  var networkMode: NetworkMode? = nil
+  var audioOutputEnabled: Bool? = nil
+  var microphoneEnabled: Bool? = nil
 
-  init(
-    name: String? = nil,
-    emoji: String? = nil,
-    cpuCount: Int? = nil,
-    memoryGiB: Int? = nil,
-    diskSizeGiB: Int? = nil,
-    isoPath: String? = nil,
-    ejectISO: Bool = false,
-    clipboardSharing: Bool? = nil,
-    networkMode: NetworkMode? = nil,
-    audioOutputEnabled: Bool? = nil,
-    microphoneEnabled: Bool? = nil
-  ) {
-    self.name = name
-    self.emoji = emoji
-    self.cpuCount = cpuCount
-    self.memoryGiB = memoryGiB
-    self.diskSizeGiB = diskSizeGiB
-    self.isoPath = isoPath
-    self.ejectISO = ejectISO
-    self.clipboardSharing = clipboardSharing
-    self.networkMode = networkMode
-    self.audioOutputEnabled = audioOutputEnabled
-    self.microphoneEnabled = microphoneEnabled
-  }
-
-  var isEmpty: Bool {
-    name == nil && emoji == nil && cpuCount == nil && memoryGiB == nil
-      && diskSizeGiB == nil && isoPath == nil && !ejectISO
-      && clipboardSharing == nil && networkMode == nil
-      && audioOutputEnabled == nil && microphoneEnabled == nil
-  }
-
-  var isEjectISOOnly: Bool {
-    ejectISO && name == nil && emoji == nil && cpuCount == nil
-      && memoryGiB == nil && diskSizeGiB == nil && isoPath == nil
-      && clipboardSharing == nil && networkMode == nil
-      && audioOutputEnabled == nil && microphoneEnabled == nil
-  }
+  var isEmpty: Bool { self == UpdateVMParams() }
+  var isEjectISOOnly: Bool { self == UpdateVMParams(ejectISO: true) }
 
   func apply(to base: VMConfig) throws -> VMConfig {
     var cfg = base
@@ -336,169 +279,140 @@ enum CLIParser: Sendable {
     flags: Set<String>,
     usage: String
   ) throws -> (String, Bool) {
-    var identifier: String?
+    var reader = ArgReader(args, command: command)
     var flagSet = false
-    for arg in args {
+    while let arg = reader.next() {
       if flags.contains(arg) {
         flagSet = true
-      } else if arg.hasPrefix("-") {
-        throw CLIUsageError("unknown option '\(arg)' for '\(command)'")
-      } else if identifier == nil {
-        identifier = arg
       } else {
-        throw CLIUsageError(
-          "unexpected extra argument '\(arg)' for '\(command)'")
+        try reader.positional(arg)
       }
     }
-    guard let id = identifier else { throw CLIUsageError(usage) }
+    guard let id = reader.positional else { throw CLIUsageError(usage) }
     return (id, flagSet)
   }
 
-  private static func parseCreate(_ args: [String]) throws -> CreateVMParams {
-    var name: String?
-    var isoPath: String?
-    var emoji: String?
-    var cpus: Int?
-    var memory: Int?
-    var disk: Int?
-    var offline = false
-    var clipboard = false
+  /// Walks option arguments, reading flag values and the one positional.
+  private struct ArgReader {
+    let command: String
+    var iter: IndexingIterator<[String]>
+    var positional: String?
 
-    var iter = args.makeIterator()
-    func next(_ flag: String) throws -> String {
+    init(_ args: [String], command: String) {
+      self.command = command
+      self.iter = args.makeIterator()
+    }
+
+    mutating func next() -> String? { iter.next() }
+
+    mutating func value(_ flag: String) throws -> String {
       guard let value = iter.next() else {
         throw CLIUsageError("missing value for \(flag)")
       }
       return value
     }
-    func nextInt(_ flag: String) throws -> Int {
-      let raw = try next(flag)
+
+    mutating func int(_ flag: String) throws -> Int {
+      let raw = try value(flag)
       guard let value = Int(raw) else {
         throw CLIUsageError("invalid integer '\(raw)' for \(flag)")
       }
       return value
     }
 
-    while let arg = iter.next() {
+    /// Accepts `arg` as the single positional, rejecting unknown options.
+    mutating func positional(_ arg: String) throws {
+      if arg.hasPrefix("-") {
+        throw CLIUsageError("unknown option '\(arg)' for '\(command)'")
+      }
+      guard positional == nil else {
+        throw CLIUsageError(
+          "unexpected extra argument '\(arg)' for '\(command)'")
+      }
+      positional = arg
+    }
+  }
+
+  private static func parseCreate(_ args: [String]) throws -> CreateVMParams {
+    var reader = ArgReader(args, command: "create")
+    var isoPath: String?
+    var params = CreateVMParams(name: "", isoPath: "")
+    var offline = false
+    var clipboard = false
+
+    while let arg = reader.next() {
       switch arg {
-      case "--iso": isoPath = try next(arg)
-      case "--emoji": emoji = try next(arg)
-      case "--cpus": cpus = try nextInt(arg)
-      case "--memory": memory = try nextInt(arg)
-      case "--disk": disk = try nextInt(arg)
+      case "--iso": isoPath = try reader.value(arg)
+      case "--emoji": params.emoji = try reader.value(arg)
+      case "--cpus": params.cpuCount = try reader.int(arg)
+      case "--memory": params.memoryGiB = try reader.int(arg)
+      case "--disk": params.diskSizeGiB = try reader.int(arg)
       case "--offline": offline = true
       case "--clipboard": clipboard = true
-      default:
-        if arg.hasPrefix("-") {
-          throw CLIUsageError("unknown option '\(arg)' for 'create'")
-        }
-        guard name == nil else {
-          throw CLIUsageError("unexpected extra argument '\(arg)' for 'create'")
-        }
-        name = arg
+      default: try reader.positional(arg)
       }
     }
 
-    guard let vmName = name, !vmName.isEmpty else {
+    guard let name = reader.positional, !name.isEmpty else {
       throw CLIUsageError("usage: vetro create <name> --iso <path> [options]")
     }
     guard let iso = isoPath, !iso.isEmpty else {
       throw CLIUsageError("missing required option --iso <path>")
     }
-    return CreateVMParams(
-      name: vmName,
-      emoji: emoji,
-      isoPath: iso,
-      cpuCount: cpus,
-      memoryGiB: memory,
-      diskSizeGiB: disk,
-      clipboardSharing: clipboard,
-      networkMode: offline ? NetworkMode.none : NetworkMode.nat
-    )
+    params.name = name
+    params.isoPath = iso
+    params.clipboardSharing = clipboard
+    params.networkMode = offline ? NetworkMode.none : NetworkMode.nat
+    return params
   }
 
   private static func parseSet(
     _ args: [String]
   ) throws -> (String, UpdateVMParams) {
-    var identifier: String?
+    var reader = ArgReader(args, command: "set")
     var params = UpdateVMParams()
-    var iter = args.makeIterator()
 
-    func next(_ flag: String) throws -> String {
-      guard let value = iter.next() else {
-        throw CLIUsageError("missing value for \(flag)")
-      }
-      return value
-    }
-    func nextInt(_ flag: String) throws -> Int {
-      let raw = try next(flag)
-      guard let value = Int(raw) else {
-        throw CLIUsageError("invalid integer '\(raw)' for \(flag)")
-      }
-      return value
-    }
-    func setToggle<T: Equatable>(
+    func toggle<T: Equatable>(
       _ slot: inout T?,
-      to value: T,
-      conflict: String
+      _ value: T,
+      _ on: String,
+      _ off: String
     ) throws {
       if let existing = slot, existing != value {
-        throw CLIUsageError("conflicting options: \(conflict)")
+        throw CLIUsageError("conflicting options: \(on) and \(off)")
       }
       slot = value
     }
 
-    while let arg = iter.next() {
+    while let arg = reader.next() {
       switch arg {
-      case "--name": params.name = try next(arg)
-      case "--emoji": params.emoji = try next(arg)
-      case "--cpus": params.cpuCount = try nextInt(arg)
-      case "--memory": params.memoryGiB = try nextInt(arg)
-      case "--disk": params.diskSizeGiB = try nextInt(arg)
-      case "--iso": params.isoPath = try next(arg)
+      case "--name": params.name = try reader.value(arg)
+      case "--emoji": params.emoji = try reader.value(arg)
+      case "--cpus": params.cpuCount = try reader.int(arg)
+      case "--memory": params.memoryGiB = try reader.int(arg)
+      case "--disk": params.diskSizeGiB = try reader.int(arg)
+      case "--iso": params.isoPath = try reader.value(arg)
       case "--eject-iso": params.ejectISO = true
-      case "--clipboard":
-        try setToggle(
-          &params.clipboardSharing, to: true,
-          conflict: "--clipboard and --no-clipboard")
-      case "--no-clipboard":
-        try setToggle(
-          &params.clipboardSharing, to: false,
-          conflict: "--clipboard and --no-clipboard")
-      case "--offline":
-        try setToggle(
-          &params.networkMode, to: NetworkMode.none,
-          conflict: "--offline and --online")
-      case "--online":
-        try setToggle(
-          &params.networkMode, to: NetworkMode.nat,
-          conflict: "--offline and --online")
-      case "--audio":
-        try setToggle(
-          &params.audioOutputEnabled, to: true,
-          conflict: "--audio and --no-audio")
-      case "--no-audio":
-        try setToggle(
-          &params.audioOutputEnabled, to: false,
-          conflict: "--audio and --no-audio")
-      case "--mic":
-        try setToggle(
-          &params.microphoneEnabled, to: true, conflict: "--mic and --no-mic")
-      case "--no-mic":
-        try setToggle(
-          &params.microphoneEnabled, to: false, conflict: "--mic and --no-mic")
-      default:
-        if arg.hasPrefix("-") {
-          throw CLIUsageError("unknown option '\(arg)' for 'set'")
-        }
-        guard identifier == nil else {
-          throw CLIUsageError("unexpected extra argument '\(arg)' for 'set'")
-        }
-        identifier = arg
+      case "--clipboard", "--no-clipboard":
+        try toggle(
+          &params.clipboardSharing, arg == "--clipboard",
+          "--clipboard", "--no-clipboard")
+      case "--offline", "--online":
+        try toggle(
+          &params.networkMode, arg == "--online" ? .nat : NetworkMode.none,
+          "--offline", "--online")
+      case "--audio", "--no-audio":
+        try toggle(
+          &params.audioOutputEnabled, arg == "--audio",
+          "--audio", "--no-audio")
+      case "--mic", "--no-mic":
+        try toggle(
+          &params.microphoneEnabled, arg == "--mic", "--mic", "--no-mic")
+      default: try reader.positional(arg)
       }
     }
 
-    guard let id = identifier, !id.isEmpty else {
+    guard let id = reader.positional, !id.isEmpty else {
       throw CLIUsageError("usage: vetro set <name|emoji|id> [options]")
     }
     if params.isoPath != nil && params.ejectISO {

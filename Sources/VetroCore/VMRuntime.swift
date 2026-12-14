@@ -618,16 +618,6 @@ public enum DHCPResolver: Sendable {
   public static let defaultLeasesPath = "/var/db/dhcpd_leases"
   private static let maxLeasesBytes = 1_048_576
 
-  public static func ipAddress(
-    forMAC macAddress: String,
-    leasesPath: String = defaultLeasesPath,
-    now: Date = Date()
-  ) -> String? {
-    ipAddresses(forMACs: [macAddress], leasesPath: leasesPath, now: now)[
-      macAddress
-    ]
-  }
-
   /// Resolves several guests at once with a single leases read and at most
   /// one ARP table dump. Keys are the MAC strings as passed in.
   public static func ipAddresses(

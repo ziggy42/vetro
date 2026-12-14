@@ -147,16 +147,6 @@ public struct IPCClient: Sendable {
     self.mutationTimeoutSeconds = mutationTimeoutSeconds
   }
 
-  public func send(_ request: IPCRequest) throws -> IPCResponse {
-    let timeout = timeoutSeconds(for: request.command)
-    let fd = try IPCSocketIO.connect(
-      path: socketURL.path,
-      timeoutSeconds: timeout
-    )
-    defer { close(fd) }
-    return try exchange(request, fd: fd, timeoutSeconds: timeout).response
-  }
-
   /// Returns `true` if a same-user `Vetro.app` IPC server is currently
   /// listening on `socketURL`.
   public func isServerListening() -> Bool {
@@ -666,11 +656,8 @@ enum IPCSocketIO {
     var one: Int32 = 1
     _ = setsockopt(
       fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
-    setTimeouts(fd: fd, seconds: timeoutSeconds)
-  }
-
-  static func setTimeouts(fd: Int32, seconds: Int) {
-    setTimeouts(fd: fd, receiveSeconds: seconds, sendSeconds: seconds)
+    setTimeouts(
+      fd: fd, receiveSeconds: timeoutSeconds, sendSeconds: timeoutSeconds)
   }
 
   static func setTimeouts(
@@ -720,20 +707,6 @@ enum IPCSocketIO {
       throw VetroError.ipcError("server peer UID does not match current user")
     }
     keepFD = true
-    return fd
-  }
-
-  static func connect(path: String, timeoutSeconds: Int) throws -> Int32 {
-    guard
-      let fd = try connectIfListening(
-        path: path,
-        timeoutSeconds: timeoutSeconds
-      )
-    else {
-      throw VetroError.ipcError(
-        "could not connect to Vetro at \(path): server is not listening"
-      )
-    }
     return fd
   }
 

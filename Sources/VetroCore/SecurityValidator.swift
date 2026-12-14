@@ -288,16 +288,6 @@ public enum SecurityValidator: Sendable {
       }
   }
 
-  private static func checkSensitivePaths(
-    _ canonical: String,
-    blocked: [String],
-    match: (String, String) -> Bool
-  ) throws {
-    if blocked.contains(where: { match(canonical, $0) }) {
-      throw VetroError.validation("Blocked sensitive host path: \(canonical)")
-    }
-  }
-
   internal static func enforcePathDenylist(
     _ canonical: String,
     home: String = cachedHome
@@ -305,11 +295,6 @@ public enum SecurityValidator: Sendable {
     let resolvedHome =
       home == cachedHome ? cachedHome : canonicalizeBestEffort(home)
     let lowered = canonical.lowercased()
-    if canonical == "/" || lowered == "/volumes"
-      || lowered == resolvedHome.lowercased()
-    {
-      throw VetroError.validation("Blocked sensitive host path: \(canonical)")
-    }
     let blocked =
       resolvedHome == cachedHome
       ? cachedSharedBlockedPaths
@@ -317,16 +302,13 @@ public enum SecurityValidator: Sendable {
         home: resolvedHome,
         relative: sharedBlockedHomeRelativePaths
       )
-    try checkSensitivePaths(
-      canonical,
-      blocked: blocked,
-      match: overlapsSensitivePath
-    )
-
     let defaultData = canonicalizeBestEffort(VMStore.defaultBaseDirectory.path)
-    if canonical.split(separator: "/").contains(where: {
-      $0.lowercased() == ".vetro"
-    }) || overlapsSensitivePath(canonical, with: defaultData) {
+    if canonical == "/" || lowered == "/volumes"
+      || lowered == resolvedHome.lowercased()
+      || blocked.contains(where: { overlapsSensitivePath(canonical, with: $0) })
+      || lowered.split(separator: "/").contains(".vetro")
+      || overlapsSensitivePath(canonical, with: defaultData)
+    {
       throw VetroError.validation("Blocked sensitive host path: \(canonical)")
     }
   }

@@ -104,14 +104,6 @@ struct CLIAndRuntimeHelpersTests {
         "0a:0b:0c:0d:0e:0f": "192.168.64.4",
       ]
     )
-    // Single-MAC entry point agrees with the batch.
-    #expect(
-      DHCPResolver.ipAddress(
-        forMAC: "0a:0b:0c:0d:0e:0f",
-        leasesPath: leasesURL.path,
-        now: Date(timeIntervalSince1970: 1_000)
-      ) == "192.168.64.4"
-    )
     // A missing leases file (non-default path: no ARP fallback) yields none.
     #expect(
       DHCPResolver.ipAddresses(
