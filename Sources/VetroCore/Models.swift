@@ -186,7 +186,7 @@ public struct VMConfig: Identifiable, Codable, Sendable, Hashable {
 }
 
 /// Lifecycle state of a virtual machine runtime.
-public enum VMState: String, Sendable, Hashable {
+public enum VMState: String, Codable, Sendable, Hashable {
   case stopped, starting, running, pausing, paused, resuming, stopping, error
 
   public var isActive: Bool { self != .stopped && self != .error }

@@ -38,22 +38,36 @@ public final class VMRuntime: NSObject, Identifiable {
     isLockedExternally = !state.isActive && store.isLocked(id: id)
   }
 
+  /// `true` while the guest OS is booted (running or paused).
+  public var isGuestUp: Bool { state == .running || state == .paused }
+
   public func refreshIPAddress() async {
-    guard state == .running || state == .paused,
-      config.security.networkMode == .nat,
-      let mac = config.macAddress
-    else {
-      ipAddress = nil
-      return
+    await Self.refreshIPAddresses([self])
+  }
+
+  /// Refreshes guest IPs for `vms` with one leases read and at most one ARP
+  /// dump in total, rather than one of each per machine.
+  public static func refreshIPAddresses(_ vms: [VMRuntime]) async {
+    var pending: [(vm: VMRuntime, instance: VZVirtualMachine?, mac: String)] =
+      []
+    for vm in vms {
+      if vm.isGuestUp, vm.config.security.networkMode == .nat,
+        let mac = vm.config.macAddress
+      {
+        pending.append((vm, vm.virtualMachine, mac))
+      } else {
+        vm.ipAddress = nil
+      }
     }
-    let currentVM = virtualMachine
+    guard !pending.isEmpty else { return }
+    let macs = pending.map(\.mac)
     let resolved = await Task.detached(priority: .utility) {
-      DHCPResolver.ipAddress(forMAC: mac)
+      DHCPResolver.ipAddresses(forMACs: macs)
     }.value
-    guard virtualMachine === currentVM,
-      state == .running || state == .paused
-    else { return }
-    ipAddress = resolved
+    for (vm, instance, mac) in pending
+    where vm.virtualMachine === instance && vm.isGuestUp {
+      vm.ipAddress = resolved[mac]
+    }
   }
 
   public func waitUntilInactive() async {
@@ -245,7 +259,7 @@ public final class VMRuntime: NSObject, Identifiable {
 
   /// Ejects the attached installer ISO (live via USB controller if running).
   public func ejectISO() async throws {
-    if let vm = virtualMachine, state == .running || state == .paused {
+    if let vm = virtualMachine, isGuestUp {
       for controller in vm.usbControllers {
         for device in controller.usbDevices
         where device is VZUSBMassStorageDevice {
@@ -426,9 +440,7 @@ public final class VMRuntime: NSObject, Identifiable {
         if delay > 0 {
           try? await Task.sleep(for: .seconds(delay))
         }
-        guard let self, !Task.isCancelled,
-          self.state == .running || self.state == .paused
-        else { return }
+        guard let self, !Task.isCancelled, self.isGuestUp else { return }
         await self.refreshIPAddress()
         if self.ipAddress != nil { return }
       }
@@ -611,24 +623,51 @@ public enum DHCPResolver: Sendable {
     leasesPath: String = defaultLeasesPath,
     now: Date = Date()
   ) -> String? {
+    ipAddresses(forMACs: [macAddress], leasesPath: leasesPath, now: now)[
+      macAddress
+    ]
+  }
+
+  /// Resolves several guests at once with a single leases read and at most
+  /// one ARP table dump. Keys are the MAC strings as passed in.
+  public static func ipAddresses(
+    forMACs macAddresses: [String],
+    leasesPath: String = defaultLeasesPath,
+    now: Date = Date()
+  ) -> [String: String] {
+    let wanted = macAddresses.compactMap { mac in
+      normalizeMAC(mac).map { (input: mac, key: $0) }
+    }
+    guard !wanted.isEmpty else { return [:] }
+
+    var byMAC: [String: String] = [:]
     if let data = try? POSIXIO.readRegularFile(
       at: leasesPath,
       maxBytes: maxLeasesBytes,
       noFollow: false
     ),
-      let contents = String(data: data, encoding: .utf8),
-      let leased = parseIPAddress(forMAC: macAddress, in: contents, now: now)
+      let contents = String(data: data, encoding: .utf8)
     {
-      return leased
+      byMAC = parseLeases(contents, now: now)
     }
-    guard leasesPath == defaultLeasesPath else { return nil }
-    return arpIPAddress(forMAC: macAddress)
+    // RFC 4361 DUID guests (e.g. Ubuntu Server `systemd-networkd`) lease
+    // with `hw_address=ff,...`, so fall back to the kernel ARP table.
+    if leasesPath == defaultLeasesPath,
+      wanted.contains(where: { byMAC[$0.key] == nil }),
+      let table = arpTableBuffer()
+    {
+      byMAC.merge(parseARPTable(table)) { lease, _ in lease }
+    }
+
+    var result: [String: String] = [:]
+    for (input, key) in wanted {
+      if let ip = byMAC[key] { result[input] = ip }
+    }
+    return result
   }
 
-  /// Resolves an IPv4 address for `macAddress` from the kernel ARP table
-  /// (handles RFC 4361 DUID guests like Ubuntu Server `systemd-networkd`
-  /// whose `dhcpd_leases` entry uses `hw_address=ff,...`).
-  internal static func arpIPAddress(forMAC macAddress: String) -> String? {
+  /// Raw `sysctl(NET_RT_FLAGS, RTF_LLINFO)` dump of the kernel ARP table.
+  private static func arpTableBuffer() -> Data? {
     var mib: [Int32] = [
       CTL_NET, PF_ROUTE, 0, AF_INET, NET_RT_FLAGS, RTF_LLINFO,
     ]
@@ -640,8 +679,7 @@ public enum DHCPResolver: Sendable {
       size = min(maxLeasesBytes, size + size / 8 + 256)
       var buf = [UInt8](repeating: 0, count: size)
       if sysctl(&mib, 6, &buf, &size, nil, 0) == 0 {
-        guard size > 0 else { return nil }
-        return parseARPTable(forMAC: macAddress, in: Data(buf[0..<size]))
+        return size > 0 ? Data(buf[0..<size]) : nil
       }
       if errno != ENOMEM { return nil }
     }
@@ -653,13 +691,19 @@ public enum DHCPResolver: Sendable {
     forMAC macAddress: String,
     in buffer: Data
   ) -> String? {
-    guard let targetBytes = parseMACBytes(macAddress) else { return nil }
+    normalizeMAC(macAddress).flatMap { parseARPTable(buffer)[$0] }
+  }
+
+  /// Maps normalized MAC -> IPv4 for every link-layer entry in `buffer`,
+  /// keeping the first entry seen for each MAC.
+  internal static func parseARPTable(_ buffer: Data) -> [String: String] {
     let rtmSize = MemoryLayout<rt_msghdr>.size
     let sinSize = MemoryLayout<sockaddr_in>.size
     let sdlHeader = MemoryLayout<sockaddr_dl>.offset(of: \.sdl_data) ?? 8
     let requiredAddrs = RTA_DST | RTA_GATEWAY
 
-    return buffer.withUnsafeBytes { raw in
+    var table: [String: String] = [:]
+    buffer.withUnsafeBytes { raw in
       var offset = 0
       while offset + rtmSize <= raw.count {
         let rtm = raw.loadUnaligned(fromByteOffset: offset, as: rt_msghdr.self)
@@ -690,20 +734,22 @@ public enum DHCPResolver: Sendable {
         guard sdlFamily == UInt8(AF_LINK),
           sdlALen == 6,
           sdlLen >= sdlHeader + sdlNLen + 6,
-          macOffset + 6 <= min(msgEnd, sdlOffset + sdlLen),
-          (0..<6).allSatisfy({ raw[macOffset + $0] == targetBytes[$0] })
+          macOffset + 6 <= min(msgEnd, sdlOffset + sdlLen)
         else { continue }
+        let mac = (0..<6).map { String(format: "%02x", raw[macOffset + $0]) }
+          .joined(separator: ":")
+        guard table[mac] == nil else { continue }
 
         var addr = sin.sin_addr
         var ipBuf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
         guard inet_ntop(AF_INET, &addr, &ipBuf, socklen_t(ipBuf.count)) != nil
         else { continue }
-        return ipBuf.withUnsafeBufferPointer {
+        table[mac] = ipBuf.withUnsafeBufferPointer {
           String(cString: $0.baseAddress!)
         }
       }
-      return nil
     }
+    return table
   }
 
   public static func parseIPAddress(
@@ -711,11 +757,20 @@ public enum DHCPResolver: Sendable {
     in leasesText: String,
     now: Date = Date()
   ) -> String? {
-    guard let targetMAC = normalizeMAC(macAddress) else { return nil }
-    let nowEpoch = UInt64(max(0, now.timeIntervalSince1970))
-    var best: (ip: String, expiry: UInt64)?
+    normalizeMAC(macAddress).flatMap { parseLeases(leasesText, now: now)[$0] }
+  }
 
-    for rawBlock in leasesText.split(separator: "{").dropFirst() {
+  /// Maps normalized MAC -> IPv4 of its latest unexpired lease.
+  internal static func parseLeases(
+    _ leasesText: String,
+    now: Date = Date()
+  ) -> [String: String] {
+    let nowEpoch = UInt64(max(0, now.timeIntervalSince1970))
+    var best: [String: (ip: String, expiry: UInt64)] = [:]
+
+    // Every `{ ... }` block is a lease; the file starts with `{`, so the
+    // first split element is already a lease (text without `}` is skipped).
+    for rawBlock in leasesText.split(separator: "{") {
       guard let closeIdx = rawBlock.firstIndex(of: "}") else { continue }
       var fields: [String: String] = [:]
       for line in rawBlock[..<closeIdx].split(whereSeparator: \.isNewline) {
@@ -731,15 +786,15 @@ public enum DHCPResolver: Sendable {
         isValidIPv4(ip)
       else { continue }
       let macStr = rawHW.hasPrefix("1,") ? String(rawHW.dropFirst(2)) : rawHW
-      guard normalizeMAC(macStr) == targetMAC else { continue }
+      guard let mac = normalizeMAC(macStr) else { continue }
       let expiry = parseLeaseTimestamp(fields["lease"] ?? "")
-      if (expiry == 0 || expiry >= nowEpoch)
-        && (best == nil || expiry >= best!.expiry)
+      if expiry == 0 || expiry >= nowEpoch,
+        expiry >= best[mac]?.expiry ?? 0
       {
-        best = (ip, expiry)
+        best[mac] = (ip, expiry)
       }
     }
-    return best?.ip
+    return best.mapValues(\.ip)
   }
 
   private static func isValidIPv4(_ address: String) -> Bool {

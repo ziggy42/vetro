@@ -117,3 +117,19 @@ public enum POSIXIO: Sendable {
     }
   }
 }
+
+/// Owns a file descriptor, closing it on scope exit unless ownership is
+/// handed off with `release()`. A negative descriptor is never closed.
+struct OwnedFD: ~Copyable {
+  let raw: Int32
+
+  init(_ raw: Int32) { self.raw = raw }
+
+  consuming func release() -> Int32 {
+    let fd = raw
+    discard self
+    return fd
+  }
+
+  deinit { if raw >= 0 { Darwin.close(raw) } }
+}

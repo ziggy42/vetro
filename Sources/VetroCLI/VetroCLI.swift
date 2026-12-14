@@ -69,14 +69,7 @@ struct VetroCLI {
         for warning in warnings {
           fputs("Warning: \(warning)\n", stderr)
         }
-        vms = configs.map { cfg in
-          let locked = store.isLocked(id: cfg.id)
-          return VMInfo(
-            config: cfg,
-            state: locked ? .running : .stopped,
-            runningExternally: locked
-          )
-        }
+        vms = configs.map { VMInfo(offline: $0, store: store) }
       }
       if json {
         emitJSON(IPCResponse(ok: true, vms: vms))
@@ -91,24 +84,18 @@ struct VetroCLI {
       ), resp.ok {
         vm = try unwrapVM(resp)
       } else {
-        let cfg = try VMStore.resolveConfig(
-          identifier: id,
-          in: try store.loadAll()
-        )
-        let locked = store.isLocked(id: cfg.id)
         vm = VMInfo(
-          config: cfg,
-          state: locked ? .running : .stopped,
-          runningExternally: locked
+          offline: try VMStore.resolveConfig(
+            identifier: id,
+            in: try store.loadAll()
+          ),
+          store: store
         )
       }
       if json { emitJSON(IPCResponse(ok: true, vm: vm)) } else { printInfo(vm) }
 
     case .create(var params):
-      params.isoPath =
-        URL(
-          fileURLWithPath: (params.isoPath as NSString).expandingTildeInPath
-        ).standardizedFileURL.path
+      params.isoPath = absolutePath(params.isoPath)
       let vm = VMInfo(
         config: try store.create(try params.makeConfig()),
         state: .stopped
@@ -121,12 +108,7 @@ struct VetroCLI {
       )
 
     case .set(let id, var params):
-      if let rawISO = params.isoPath {
-        params.isoPath =
-          URL(
-            fileURLWithPath: (rawISO as NSString).expandingTildeInPath
-          ).standardizedFileURL.path
-      }
+      params.isoPath = params.isoPath.map(absolutePath)
       let vm: VMInfo
       if params.isEjectISOOnly,
         let infoResp = try sendIfRunningChecked(
@@ -135,8 +117,7 @@ struct VetroCLI {
         ),
         let running = infoResp.vm,
         !running.runningExternally,
-        running.state == VMState.running.rawValue
-          || running.state == VMState.paused.rawValue
+        [.running, .paused].contains(running.state)
       {
         guard
           let ejectResp = try sendIfRunningChecked(
@@ -256,19 +237,17 @@ struct VetroCLI {
     _ = tcsetattr(STDIN_FILENO, TCSANOW, &raw)
   }
 
-  private static func installTermRestoreSignals(
-    _ signals: [Int32]
+  /// Delivers `signals` to `handler` on `queue` instead of their default
+  /// action. Cancel the returned sources to stop handling.
+  private static func handleSignals(
+    _ signals: [Int32],
+    on queue: DispatchQueue,
+    _ handler: @escaping (Int32) -> Void
   ) -> [DispatchSourceSignal] {
     signals.map { sig in
       signal(sig, SIG_IGN)
-      let src = DispatchSource.makeSignalSource(
-        signal: sig,
-        queue: signalQueue
-      )
-      src.setEventHandler {
-        VetroCLI.restoreTerminal()
-        Darwin._exit(128 + sig)
-      }
+      let src = DispatchSource.makeSignalSource(signal: sig, queue: queue)
+      src.setEventHandler { handler(sig) }
       src.resume()
       return src
     }
@@ -291,19 +270,16 @@ struct VetroCLI {
     var buf = [UInt8](repeating: 0, count: 4_096)
     let mask = Int16(POLLIN | POLLHUP | POLLERR)
     var stdinClosed = false
+    // Polled in place; stdin (index 1) is dropped from `nfds` after EOF.
+    var pfds = [
+      pollfd(fd: sockFD, events: Int16(POLLIN), revents: 0),
+      pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0),
+    ]
 
     while true {
-      var pfds: [pollfd] = [
-        pollfd(fd: sockFD, events: Int16(POLLIN), revents: 0)
-      ]
-      if !stdinClosed {
-        pfds.append(
-          pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
-        )
-      }
       // After piped stdin hits EOF, drain guest output until 300ms idle.
       let timeout: Int32 = stdinClosed ? 300 : -1
-      let ready = Darwin.poll(&pfds, nfds_t(pfds.count), timeout)
+      let ready = Darwin.poll(&pfds, stdinClosed ? 1 : 2, timeout)
       if ready < 0 {
         if errno == EINTR { continue }
         return false
@@ -355,7 +331,10 @@ struct VetroCLI {
 
     enterRawTerminal()
     defer { restoreTerminal() }
-    let sigSources = installTermRestoreSignals([SIGINT, SIGTERM, SIGHUP])
+    let sigSources = handleSignals([SIGINT, SIGTERM, SIGHUP], on: signalQueue) {
+      VetroCLI.restoreTerminal()
+      Darwin._exit(128 + $0)
+    }
     defer { for src in sigSources { src.cancel() } }
 
     let detached = bridgeSanitizedStream(
@@ -381,11 +360,11 @@ struct VetroCLI {
     if let resp = try? client.sendIfRunning(
       IPCRequest(command: .info, identifier: identifier)
     ),
-      resp.ok, let vm = resp.vm,
-      vm.state != VMState.stopped.rawValue, vm.state != VMState.error.rawValue
+      resp.ok, let vm = resp.vm, vm.state.isActive
     {
       throw VetroError.operation(
-        "'\(vm.name)' is already \(vm.state) in Vetro.app; stop it there first"
+        "'\(vm.name)' is already \(vm.state.rawValue) in Vetro.app; "
+          + "stop it there first"
       )
     }
 
@@ -397,60 +376,38 @@ struct VetroCLI {
 
     var stopRequested = false
     var forceStopRequested = false
-    let requestShutdown: @MainActor () -> Void = {
+    // First request shuts down gracefully (forcing after 15s); a second
+    // request, or a forced one (SIGUSR1 from `vetro stop --force`), powers
+    // off immediately.
+    let requestShutdown: @MainActor (_ force: Bool) -> Void = { force in
       restoreTerminal()
       if activeConsoleFD >= 0 {
         _ = Darwin.shutdown(activeConsoleFD, SHUT_RDWR)
       }
-      if !stopRequested {
+      if force || stopRequested {
         stopRequested = true
-        if !json {
-          fputs(
-            "\nShutting down gracefully (Ctrl-C again to force)...\n",
-            stderr
-          )
-        }
-        try? runtime.requestStop()
-        Task { @MainActor in
-          try? await Task.sleep(for: .seconds(15))
-          if runtime.state.isActive { try? await runtime.forceStop() }
-        }
-      } else {
         forceStopRequested = true
         if !json { fputs("\nForcing power off...\n", stderr) }
         Task { @MainActor in try? await runtime.forceStop() }
-      }
-    }
-
-    let requestForceStop: @MainActor () -> Void = {
-      restoreTerminal()
-      if activeConsoleFD >= 0 {
-        _ = Darwin.shutdown(activeConsoleFD, SHUT_RDWR)
+        return
       }
       stopRequested = true
-      forceStopRequested = true
-      if !json { fputs("\nForcing power off...\n", stderr) }
-      Task { @MainActor in try? await runtime.forceStop() }
+      if !json {
+        fputs("\nShutting down gracefully (Ctrl-C again to force)...\n", stderr)
+      }
+      try? runtime.requestStop()
+      Task { @MainActor in
+        try? await Task.sleep(for: .seconds(15))
+        if runtime.state.isActive { try? await runtime.forceStop() }
+      }
     }
 
-    var sources: [DispatchSourceSignal] = []
-    for sig in [SIGINT, SIGTERM, SIGHUP] {
-      signal(sig, SIG_IGN)
-      let src = DispatchSource.makeSignalSource(signal: sig, queue: .main)
-      src.setEventHandler { MainActor.assumeIsolated { requestShutdown() } }
-      src.resume()
-      sources.append(src)
+    let sources = handleSignals(
+      [SIGINT, SIGTERM, SIGHUP, SIGUSR1],
+      on: .main
+    ) { sig in
+      MainActor.assumeIsolated { requestShutdown(sig == SIGUSR1) }
     }
-    signal(SIGUSR1, SIG_IGN)
-    let forceSrc = DispatchSource.makeSignalSource(
-      signal: SIGUSR1,
-      queue: .main
-    )
-    forceSrc.setEventHandler {
-      MainActor.assumeIsolated { requestForceStop() }
-    }
-    forceSrc.resume()
-    sources.append(forceSrc)
     defer { for src in sources { src.cancel() } }
 
     try await runtime.start(headless: true)
@@ -467,38 +424,13 @@ struct VetroCLI {
       let interactiveTTY =
         !json && isatty(STDIN_FILENO) != 0 && isatty(STDOUT_FILENO) != 0
       if interactiveTTY, let console = runtime.serialConsole {
-        try console.reserveClient()
-        var pair: [Int32] = [-1, -1]
-        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else {
-          let err = POSIXIO.errorString()
-          console.releaseReservation()
+        let clientFD: Int32
+        do {
+          clientFD = try console.attachLocalClient()
+        } catch {
           try? await runtime.forceStop()
-          throw VetroError.operation("socketpair failed: \(err)")
+          throw error
         }
-        var one: Int32 = 1
-        for fd in pair {
-          _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
-          _ = setsockopt(
-            fd,
-            SOL_SOCKET,
-            SO_NOSIGPIPE,
-            &one,
-            socklen_t(MemoryLayout<Int32>.size)
-          )
-        }
-        let serverFD = pair[0]
-        let clientFD = pair[1]
-        var sendTV = timeval(
-          tv_sec: IPCConstants.consoleWriteTimeoutSeconds,
-          tv_usec: 0
-        )
-        _ = setsockopt(
-          serverFD,
-          SOL_SOCKET,
-          SO_SNDTIMEO,
-          &sendTV,
-          socklen_t(MemoryLayout<timeval>.size)
-        )
         activeConsoleFD = clientFD
         defer {
           activeConsoleFD = -1
@@ -514,16 +446,12 @@ struct VetroCLI {
         enterRawTerminal()
         defer { restoreTerminal() }
 
-        DispatchQueue.global().async {
-          console.bridgeReservedClient(fd: serverFD)
-          Darwin.close(serverFD)
-        }
         let stoppedByUser = await Task.detached {
           VetroCLI.bridgeSanitizedStream(fd: clientFD, initialOutput: Data())
         }.value
         restoreTerminal()
         if stoppedByUser && runtime.state.isActive {
-          requestShutdown()
+          requestShutdown(false)
         }
       } else if !json {
         print(
@@ -552,6 +480,28 @@ struct VetroCLI {
   }
 
   // MARK: - Helpers
+
+  /// Expands `~` and resolves `path` against the current directory.
+  static func absolutePath(_ path: String) -> String {
+    URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+      .standardizedFileURL.path
+  }
+
+  /// Re-checks `condition` every `interval` until it holds or `timeout`
+  /// elapses (never sleeping past the deadline). Returns whether it held.
+  static func waitUntil(
+    timeout: Duration,
+    every interval: Duration,
+    _ condition: () -> Bool
+  ) -> Bool {
+    let deadline = ContinuousClock.now + timeout
+    while !condition() {
+      let remaining = deadline - .now
+      guard remaining > .zero else { return false }
+      Thread.sleep(forTimeInterval: min(interval, remaining) / .seconds(1))
+    }
+    return true
+  }
 
   private static func notifyAppRefresh(via client: IPCClient) {
     let fast = IPCClient(socketURL: client.socketURL, ioTimeoutSeconds: 1)
@@ -644,15 +594,14 @@ struct VetroCLI {
     }
     try launchApp(appURL, store.baseDirectory)
 
-    let deadline = ContinuousClock.now + waitTimeout
-    while !client.isServerListening() {
-      guard ContinuousClock.now < deadline else {
-        throw VetroError.operation(
-          "Vetro.app is still opening; once it finishes launching, retry "
-            + "'vetro start' (or use 'vetro run' to boot in this terminal)."
-        )
-      }
-      usleep(100_000)
+    let listening = waitUntil(timeout: waitTimeout, every: .milliseconds(100)) {
+      client.isServerListening()
+    }
+    guard listening else {
+      throw VetroError.operation(
+        "Vetro.app is still opening; once it finishes launching, retry "
+          + "'vetro start' (or use 'vetro run' to boot in this terminal)."
+      )
     }
     try control(
       .start,
@@ -714,12 +663,29 @@ struct VetroCLI {
     ) && isDir.boolValue
   }
 
-  private static func stopVM(
+  /// How `vetro stop` finds and signals a standalone `vetro run` process
+  /// holding a machine's lock; injectable for tests.
+  struct LockHolderControl {
+    var holderPID: (UUID) -> pid_t?
+    var isStandaloneVetro: (pid_t) -> Bool = isVetroCLIProcess
+    var signal: (pid_t, Int32) -> Int32 = { Darwin.kill($0, $1) }
+    /// Time a forced stop gets to power off before `SIGKILL`.
+    var forceGrace: Duration = .milliseconds(1_500)
+    /// Time to release the lock after `SIGKILL`.
+    var killGrace: Duration = .milliseconds(500)
+
+    static func live(_ store: VMStore) -> Self {
+      Self(holderPID: { store.holderPID(id: $0) })
+    }
+  }
+
+  static func stopVM(
     identifier: String,
     force: Bool,
     store: VMStore,
     client: IPCClient,
-    json: Bool
+    json: Bool,
+    holder: LockHolderControl? = nil
   ) throws {
     if let infoResp = try sendIfRunningChecked(
       IPCRequest(command: .info, identifier: identifier),
@@ -727,8 +693,7 @@ struct VetroCLI {
     ),
       let vm = infoResp.vm,
       !vm.runningExternally,
-      vm.state != VMState.stopped.rawValue,
-      vm.state != VMState.error.rawValue
+      vm.state.isActive
     {
       try control(
         force ? .forceStop : .stop,
@@ -740,61 +705,26 @@ struct VetroCLI {
       return
     }
 
+    let holder = holder ?? .live(store)
     let cfg = try VMStore.resolveConfig(
       identifier: identifier,
       in: try store.loadAll()
     )
-    guard let pid = store.holderPID(id: cfg.id) else {
+    guard let pid = holder.holderPID(cfg.id) else {
       throw VetroError.operation("'\(cfg.name)' is not running")
     }
-    guard pid > 1, pid != getpid(), isVetroCLIProcess(pid: pid) else {
+    guard pid > 1, pid != getpid(), holder.isStandaloneVetro(pid) else {
       throw VetroError.operation(
         "'\(cfg.name)' is locked by PID \(pid) (not a standalone vetro process)"
       )
     }
-    if force {
-      if kill(pid, SIGUSR1) != 0 && errno != ESRCH {
-        throw VetroError.operation(
-          "failed to signal PID \(pid): \(POSIXIO.errorString())"
-        )
-      }
-      let deadline = ContinuousClock.now + .milliseconds(1_500)
-      while ContinuousClock.now < deadline,
-        store.holderPID(id: cfg.id) == pid
-      {
-        usleep(50_000)
-      }
-      if store.holderPID(id: cfg.id) == pid {
-        _ = kill(pid, SIGKILL)
-        let killDeadline = ContinuousClock.now + .milliseconds(500)
-        while ContinuousClock.now < killDeadline,
-          store.holderPID(id: cfg.id) == pid
-        {
-          usleep(25_000)
-        }
-      }
-      if store.holderPID(id: cfg.id) == pid {
-        throw VetroError.operation(
-          "failed to stop '\(cfg.name)' (PID \(pid) still holds lock)"
-        )
-      }
-      notifyAppRefresh(via: client)
-      let msg = "Stopped \(cfg.name)"
-      emit(
-        IPCResponse(
-          ok: true,
-          message: msg,
-          vm: VMInfo(config: cfg, state: .stopped)
-        ),
-        text: msg,
-        json: json
+    guard holder.signal(pid, force ? SIGUSR1 : SIGTERM) == 0 || errno == ESRCH
+    else {
+      throw VetroError.operation(
+        "failed to signal PID \(pid): \(POSIXIO.errorString())"
       )
-    } else {
-      if kill(pid, SIGTERM) != 0 && errno != ESRCH {
-        throw VetroError.operation(
-          "failed to signal PID \(pid): \(POSIXIO.errorString())"
-        )
-      }
+    }
+    guard force else {
       let msg = "Sent shutdown signal to \(cfg.name)"
       emit(
         IPCResponse(
@@ -805,7 +735,32 @@ struct VetroCLI {
         text: msg,
         json: json
       )
+      return
     }
+
+    let released = { holder.holderPID(cfg.id) != pid }
+    let grace = holder.forceGrace
+    if !waitUntil(timeout: grace, every: .milliseconds(50), released) {
+      _ = holder.signal(pid, SIGKILL)
+      guard
+        waitUntil(timeout: holder.killGrace, every: .milliseconds(25), released)
+      else {
+        throw VetroError.operation(
+          "failed to stop '\(cfg.name)' (PID \(pid) still holds lock)"
+        )
+      }
+    }
+    notifyAppRefresh(via: client)
+    let msg = "Stopped \(cfg.name)"
+    emit(
+      IPCResponse(
+        ok: true,
+        message: msg,
+        vm: VMInfo(config: cfg, state: .stopped)
+      ),
+      text: msg,
+      json: json
+    )
   }
 
   private static func isVetroCLIProcess(pid: pid_t) -> Bool {
@@ -902,7 +857,7 @@ struct VetroCLI {
   }
 
   private static func printInfo(_ vm: VMInfo) {
-    let stateLabel = vm.runningExternally ? "running (cli)" : vm.state
+    let stateLabel = vm.runningExternally ? "running (cli)" : vm.state.rawValue
     let ipLine = vm.ipAddress.map { "\nIP Address: \($0)" } ?? ""
     let isoLine: String =
       if let iso = vm.isoPath {

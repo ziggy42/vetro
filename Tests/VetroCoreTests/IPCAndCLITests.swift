@@ -182,6 +182,14 @@ struct IPCAndCLITests {
     }
     // Existing non-socket file must remain untouched.
     #expect(try Data(contentsOf: store.socketURL) == Data("precious".utf8))
+
+    // The failed start released app.lock: once the path is clear, a fresh
+    // server binds without reporting another running instance.
+    try FileManager.default.removeItem(at: store.socketURL)
+    let retry = IPCServer(manager: manager)
+    try retry.start()
+    #expect(retry.socketURL == store.socketURL)
+    retry.stop()
   }
 
   @Test func ipcTotalDeadlineDefeatsSlowloris() throws {
@@ -573,6 +581,14 @@ struct IPCAndCLITests {
       }
       """
 
+    // The very first block counts (real dhcpd_leases files start with `{`).
+    #expect(
+      DHCPResolver.parseIPAddress(
+        forMAC: "02:a4:0b:c0:01:02",
+        in: "{\n\tip_address=192.168.64.7\n\thw_address=1,2,a4,b,c0,1,2\n}",
+        now: now
+      ) == "192.168.64.7"
+    )
     // Picks latest non-expired lease and normalizes stripped leading zeroes.
     #expect(
       DHCPResolver.parseIPAddress(
@@ -680,6 +696,24 @@ struct IPCAndCLITests {
     )
     #expect(
       DHCPResolver.parseARPTable(forMAC: "ff:ee:dd:cc:bb:aa", in: table) == nil
+    )
+
+    // Whole-table parse maps every entry; a later duplicate MAC never
+    // overrides the first.
+    var withDuplicate = table
+    withDuplicate.append(
+      makeARPEntry(
+        ip: "192.168.64.77",
+        ifName: "bridge100",
+        mac: [0xBA, 0x0B, 0xEA, 0x31, 0xCE, 0x94]
+      )
+    )
+    #expect(
+      DHCPResolver.parseARPTable(withDuplicate)
+        == [
+          "02:11:22:33:44:55": "192.168.64.2",
+          "ba:0b:ea:31:ce:94": "192.168.64.9",
+        ]
     )
 
     // Truncated or zero-length routing headers must fail safely without traps.

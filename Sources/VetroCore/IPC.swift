@@ -9,6 +9,10 @@ public enum IPCConstants: Sendable {
   public static let mutationTimeoutSeconds = 20
   public static let consoleWriteTimeoutSeconds = 3
   public static let maxConcurrentClients = 32
+
+  /// Shared, configured once: `JSONEncoder`/`JSONDecoder` are thread-safe.
+  static let encoder = VMStore.makeEncoder()
+  static let decoder = VMStore.makeDecoder()
 }
 
 /// Wire and JSON representation of a virtual machine.
@@ -16,7 +20,7 @@ public struct VMInfo: Codable, Sendable, Equatable {
   public let id: UUID
   public let name: String
   public let emoji: String
-  public let state: String
+  public let state: VMState
   public let cpuCount: Int
   public let memoryGiB: Int
   public let diskSizeGiB: Int
@@ -41,7 +45,7 @@ public struct VMInfo: Codable, Sendable, Equatable {
     self.id = config.id
     self.name = config.name
     self.emoji = config.emoji
-    self.state = state.rawValue
+    self.state = state
     self.cpuCount = config.cpuCount
     self.memoryGiB = config.memoryGiB
     self.diskSizeGiB = config.diskSizeGiB
@@ -58,6 +62,17 @@ public struct VMInfo: Codable, Sendable, Equatable {
     self.createdAt = config.createdAt
     self.lastStartedAt = config.lastStartedAt
     self.runningExternally = runningExternally
+  }
+
+  /// Snapshot of a machine read from disk without a live runtime: reported
+  /// as running (externally) when another process holds its lock.
+  public init(offline config: VMConfig, store: VMStore) {
+    let locked = store.isLocked(id: config.id)
+    self.init(
+      config: config,
+      state: locked ? .running : .stopped,
+      runningExternally: locked
+    )
   }
 }
 
@@ -204,7 +219,7 @@ public struct IPCClient: Sendable {
   ) throws -> (response: IPCResponse, remainder: Data) {
     try IPCSocketIO.writeLine(
       fd: fd,
-      data: VMStore.makeEncoder().encode(request)
+      data: IPCConstants.encoder.encode(request)
     )
     let (line, rem) = try IPCSocketIO.readLineWithRemainder(
       fd: fd,
@@ -215,7 +230,7 @@ public struct IPCClient: Sendable {
       throw VetroError.ipcError("server closed connection without response")
     }
     return (
-      try VMStore.makeDecoder().decode(IPCResponse.self, from: line), rem
+      try IPCConstants.decoder.decode(IPCResponse.self, from: line), rem
     )
   }
 }
@@ -296,28 +311,20 @@ public final class IPCServer: @unchecked Sendable {
       path: "app.lock",
       directoryHint: .notDirectory
     ).path
-    let appLockFD = open(
-      lockPath,
-      O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC,
-      S_IRUSR | S_IWUSR
+    let appLock = OwnedFD(
+      open(
+        lockPath,
+        O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC,
+        S_IRUSR | S_IWUSR
+      )
     )
-    try IPCSocketIO.check(appLockFD >= 0, "open app lock")
-    var started = false
-    var didBind = false
-    var listenFD: Int32 = -1
-    defer {
-      if !started {
-        if listenFD >= 0 { close(listenFD) }
-        if didBind { unlinkSocketIfSocket(path) }
-        _ = flock(appLockFD, LOCK_UN)
-        close(appLockFD)
-      }
-    }
+    try IPCSocketIO.check(appLock.raw >= 0, "open app lock")
     try IPCSocketIO.check(
-      fchmod(appLockFD, S_IRUSR | S_IWUSR) == 0,
+      fchmod(appLock.raw, S_IRUSR | S_IWUSR) == 0,
       "chmod app lock 0600"
     )
-    if flock(appLockFD, LOCK_EX | LOCK_NB) != 0 {
+    // Closing the descriptor (on any throw below) drops the `flock`.
+    if flock(appLock.raw, LOCK_EX | LOCK_NB) != 0 {
       if errno == EWOULDBLOCK || errno == EAGAIN {
         throw VetroError.alreadyRunning(
           "another Vetro instance is running in \(parentDir.path)"
@@ -338,14 +345,16 @@ public final class IPCServer: @unchecked Sendable {
       unlinkSocketIfSocket(path)
     }
 
-    let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-    try IPCSocketIO.check(fd >= 0, "create socket")
-    listenFD = fd
-    _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
+    let listener = OwnedFD(socket(AF_UNIX, SOCK_STREAM, 0))
+    try IPCSocketIO.check(listener.raw >= 0, "create socket")
+    _ = fcntl(listener.raw, F_SETFD, FD_CLOEXEC)
 
-    let bound = try IPCSocketIO.withSockAddr(path: path) { bind(fd, $0, $1) }
+    let bound = try IPCSocketIO.withSockAddr(path: path) {
+      bind(listener.raw, $0, $1)
+    }
     try IPCSocketIO.check(bound == 0, "bind socket at \(path)")
-    didBind = true
+    var unlinkOnFailure = true
+    defer { if unlinkOnFailure { unlinkSocketIfSocket(path) } }
 
     var boundStat = stat()
     try IPCSocketIO.check(
@@ -354,12 +363,14 @@ public final class IPCServer: @unchecked Sendable {
         && chmod(path, S_IRUSR | S_IWUSR) == 0,
       "secure socket permissions"
     )
-    try IPCSocketIO.check(listen(fd, 16) == 0, "listen on socket")
+    try IPCSocketIO.check(listen(listener.raw, 16) == 0, "listen on socket")
 
-    started = true
+    unlinkOnFailure = false
+    let fd = listener.release()
+    let lockFD = appLock.release()
     state.withLock { s in
       s.listenFD = fd
-      s.lockFD = appLockFD
+      s.lockFD = lockFD
       s.isRunning = true
     }
     acceptQueue.async { [weak self] in self?.acceptLoop(serverFD: fd) }
@@ -463,7 +474,10 @@ public final class IPCServer: @unchecked Sendable {
         finishClient(fd: fd)
         return
       }
-      request = try VMStore.makeDecoder().decode(IPCRequest.self, from: rawLine)
+      request = try IPCConstants.decoder.decode(
+        IPCRequest.self,
+        from: rawLine
+      )
     } catch {
       sendResponse(.failure(error.localizedDescription), to: fd)
       finishClient(fd: fd)
@@ -493,7 +507,7 @@ public final class IPCServer: @unchecked Sendable {
 
   @discardableResult
   private func sendResponse(_ response: IPCResponse, to fd: Int32) -> Bool {
-    guard let encoded = try? VMStore.makeEncoder().encode(response) else {
+    guard let encoded = try? IPCConstants.encoder.encode(response) else {
       return false
     }
     return (try? IPCSocketIO.writeLine(fd: fd, data: encoded)) != nil
@@ -549,17 +563,12 @@ public final class IPCServer: @unchecked Sendable {
       switch request.command {
       case .list:
         manager.refreshExternalStates()
-        for rt in manager.vms
-        where rt.state == .running || rt.state == .paused {
-          await rt.refreshIPAddress()
-        }
+        await VMRuntime.refreshIPAddresses(manager.vms)
         return IPCResponse(ok: true, vms: manager.vms.map { $0.makeInfo() })
       case .info:
         let rt = try resolve(request.identifier)
         rt.refreshExternalLockState()
-        if rt.state == .running || rt.state == .paused {
-          await rt.refreshIPAddress()
-        }
+        await rt.refreshIPAddress()
         return IPCResponse(ok: true, vm: rt.makeInfo())
       case .ejectISO:
         let rt = try resolve(request.identifier)
