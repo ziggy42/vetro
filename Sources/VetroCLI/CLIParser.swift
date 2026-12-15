@@ -432,7 +432,7 @@ enum CLIParser: Sendable {
       + vms.map { vm in
         [
           "\(vm.emoji) \(vm.name)",
-          vm.runningExternally ? "running (cli)" : vm.state.rawValue,
+          vm.runningExternally ? "running (elsewhere)" : vm.state.rawValue,
           vm.ipAddress ?? "-",
           vm.id.uuidString,
         ]

@@ -131,7 +131,7 @@ struct StatusCapsule: View {
 
   private var labelText: String {
     isLockedExternally && !state.isActive
-      ? "Running in CLI"
+      ? "Running Elsewhere"
       : state.displayName
   }
 

@@ -637,7 +637,8 @@ struct VetroCLI {
   }
 
   private static func printInfo(_ vm: VMInfo) {
-    let stateLabel = vm.runningExternally ? "running (cli)" : vm.state.rawValue
+    let stateLabel =
+      vm.runningExternally ? "running (elsewhere)" : vm.state.rawValue
     let ipLine = vm.ipAddress.map { "\nIP Address: \($0)" } ?? ""
     let isoLine: String =
       if let iso = vm.isoPath {

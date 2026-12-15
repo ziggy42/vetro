@@ -298,7 +298,7 @@ final class VetroAppDelegate: NSObject, NSApplicationDelegate {
       let isExternal = vm.isLockedExternally && !vm.state.isActive
       let title =
         isExternal
-        ? "In CLI: \(vm.config.emoji) \(vm.config.name)"
+        ? "In Use: \(vm.config.emoji) \(vm.config.name)"
         : "\(vm.state == .paused ? "Resume" : "Open") "
           + "\(vm.config.emoji) \(vm.config.name)"
       let item = NSMenuItem(

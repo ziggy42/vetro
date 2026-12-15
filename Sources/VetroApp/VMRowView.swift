@@ -198,11 +198,11 @@ struct VMRowView: View {
   }
 
   /// Fixed 74×26 pt trailing capsule CTA: quiet disabled tonal pill when run
-  /// externally via CLI, tinted-to-solid blue when stopped, solid blue active.
+  /// by another process, tinted-to-solid blue when stopped, solid blue active.
   @ViewBuilder
   private var primaryActionButton: some View {
     if isLockedExternally {
-      Text("In CLI")
+      Text("In Use")
         .font(.system(size: 11.5, weight: .medium))
         .foregroundStyle(.secondary)
         .padding(.horizontal, 12)
@@ -242,7 +242,7 @@ struct VMRowView: View {
 
   /// Displays human status plus only opted-in host-sharing badges.
   private var statusLineText: String {
-    let status = isLockedExternally ? "Running in CLI" : vm.state.displayName
+    let status = isLockedExternally ? "Running Elsewhere" : vm.state.displayName
     return ([status] + vm.config.security.hostSharingLabels)
       .joined(separator: " · ")
   }
