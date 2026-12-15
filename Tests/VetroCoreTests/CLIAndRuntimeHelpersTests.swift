@@ -198,7 +198,41 @@ struct CLIAndRuntimeHelpersTests {
     )
   }
 
-  // MARK: - vetro stop without Vetro.app
+  // MARK: - Commands without Vetro.app
+
+  @Test @MainActor func pauseAndShellWithoutAppNameTheMachine() throws {
+    let dir = try makeShortTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = VMStore(baseDirectory: dir)
+    let cfg = try store.create(VMConfig.makeDefault(name: "Arch"))
+    let run = { (command: CLICommand) in
+      try VetroCLI.execute(
+        CLIInvocation(command: command, json: true),
+        store: store,
+        client: IPCClient(socketURL: store.socketURL)
+      )
+    }
+    let id = cfg.id.uuidString
+
+    #expect(throws: VetroError.operation("Arch is not running")) {
+      try run(.pause(identifier: id))
+    }
+    #expect(throws: VetroError.operation("Arch is not running")) {
+      try run(.shell(identifier: id))
+    }
+    // A typo is reported as unknown, not as a machine that isn't running.
+    let typos: [CLICommand] = [
+      .pause(identifier: "Ach"), .shell(identifier: "Ach"),
+    ]
+    for command in typos {
+      do {
+        try run(command)
+        Issue.record("\(command) should fail")
+      } catch let error as VetroError {
+        #expect(error != .operation("Ach is not running"))
+      }
+    }
+  }
 
   @Test func stopWithoutAppReportsLockState() throws {
     let dir = try makeShortTempDir()

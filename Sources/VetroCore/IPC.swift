@@ -161,19 +161,16 @@ public struct IPCClient: Sendable {
     return try exchange(request, fd: fd, timeoutSeconds: timeout).response
   }
 
+  /// Returns `nil` when Vetro.app is not running.
   public func openConsole(
     identifier: String
-  ) throws -> (fd: Int32, vm: VMInfo, initialOutput: Data) {
+  ) throws -> (fd: Int32, vm: VMInfo, initialOutput: Data)? {
     guard
       let fd = try IPCSocketIO.connectIfListening(
         path: socketURL.path,
         timeoutSeconds: ioTimeoutSeconds
       )
-    else {
-      throw VetroError.operation(
-        "Vetro.app is not running. Start '\(identifier)' in Vetro.app first."
-      )
-    }
+    else { return nil }
     do {
       let (resp, rem) = try exchange(
         IPCRequest(command: .attachConsole, identifier: identifier),
@@ -317,14 +314,11 @@ public final class IPCServer: @unchecked Sendable {
       try IPCSocketIO.check(false, "lock app instance")
     }
 
+    // Holding the app lock means any socket left here is stale.
     var existing = stat()
     if lstat(path, &existing) == 0 {
       guard (existing.st_mode & S_IFMT) == S_IFSOCK else {
         throw VetroError.ipcError("refusing to replace non-socket at \(path)")
-      }
-      if IPCSocketIO.isListening(socketPath: path) {
-        throw VetroError.alreadyRunning(
-          "another Vetro instance is listening at \(path)")
       }
       unlinkSocketIfSocket(path)
     }
@@ -507,7 +501,7 @@ public final class IPCServer: @unchecked Sendable {
       do {
         let rt = try self.resolve(identifier)
         guard rt.state == .running, let console = rt.serialConsole else {
-          throw VetroError.operation("'\(rt.config.name)' is not running")
+          throw VetroError.operation("\(rt.config.name) is not running")
         }
         try console.reserveClient()
         result = (

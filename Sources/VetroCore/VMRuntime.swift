@@ -281,9 +281,7 @@ public final class VMRuntime: NSObject, Identifiable {
   public func ejectISO() async throws {
     // Restoring needs the exact devices it was saved with.
     guard state != .saved, !store.hasSavedState(id: id) else {
-      throw VetroError.operation(
-        "Resume \(config.name) before ejecting its installer image"
-      )
+      throw mustShutDownError
     }
     if let vm = virtualMachine, isGuestUp {
       for controller in vm.usbControllers {
@@ -300,6 +298,11 @@ public final class VMRuntime: NSObject, Identifiable {
     updated.isoPath = nil
     try store.save(updated)
     config = updated
+  }
+
+  /// Force stop is the way out for a paused machine that can't resume.
+  private var mustShutDownError: VetroError {
+    .operation("Shut down or force stop \(config.name) first")
   }
 
   /// Updates the VM configuration on disk. Hardware changes require stopped VM.
@@ -335,9 +338,7 @@ public final class VMRuntime: NSObject, Identifiable {
 
     if hardwareChanged {
       if state.isActive || store.hasSavedState(id: id) {
-        throw VetroError.operation(
-          "stop the VM before changing hardware or security settings"
-        )
+        throw mustShutDownError
       }
       if store.isLocked(id: id) { throw VetroError.inUse(config.name) }
     }
