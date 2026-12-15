@@ -303,10 +303,7 @@ struct VMStoreAndDiskTests {
 
     // Ejecting would change the devices the memory was saved with, so both
     // routes point at the way out instead of at each other.
-    let paused = VetroError.operation(
-      "Gone is paused. Resume and shut it down before changing its hardware "
-        + "or sharing, or force stop it to start over."
-    )
+    let paused = VetroError.operation("Shut down or force stop Gone first")
     await #expect(throws: paused) { try await runtime.ejectISO() }
     var ejected = config
     ejected.isoPath = nil
