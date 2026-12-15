@@ -304,7 +304,7 @@ public final class VMStore: Sendable {
     let source = try load(id: sourceID)
     guard !isLocked(id: sourceID) else {
       throw VetroError.alreadyRunning(
-        "Stop \(source.name) before cloning it."
+        "Shut down \(source.name) before duplicating it."
       )
     }
     let lock = try acquireLock(for: sourceID)
