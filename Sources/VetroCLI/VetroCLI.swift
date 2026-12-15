@@ -10,7 +10,7 @@ struct VetroCLI {
     "Vetro.app is not running (no active GUI machine session found)."
 
   @MainActor
-  static func main() async {
+  static func main() {
     signal(SIGPIPE, SIG_IGN)
     let rawArgs = Array(CommandLine.arguments.dropFirst())
     let wantsJSON = rawArgs.contains("--json")
@@ -26,7 +26,7 @@ struct VetroCLI {
     let store = VMStore()
     let client = IPCClient(socketURL: store.socketURL)
     do {
-      try await execute(invocation, store: store, client: client)
+      try execute(invocation, store: store, client: client)
       Darwin.exit(0)
     } catch {
       emitError(error.localizedDescription, json: invocation.json)
@@ -41,7 +41,7 @@ struct VetroCLI {
     _ invocation: CLIInvocation,
     store: VMStore,
     client: IPCClient
-  ) async throws {
+  ) throws {
     let json = invocation.json
 
     switch invocation.command {
@@ -436,11 +436,7 @@ struct VetroCLI {
       identifier: identifier,
       in: try store.loadAll()
     )
-    if store.isLocked(id: cfg.id) {
-      throw VetroError.operation(
-        "'\(cfg.name)' is already running in another process"
-      )
-    }
+    if store.isLocked(id: cfg.id) { throw VetroError.inUse(cfg.name) }
 
     guard let appURL = resolveApp() else {
       throw VetroError.operation("Vetro.app not found. Open Vetro.app first.")
@@ -522,20 +518,11 @@ struct VetroCLI {
     client: IPCClient,
     json: Bool
   ) throws {
-    if let infoResp = try sendIfRunningChecked(
-      IPCRequest(command: .info, identifier: identifier),
+    if let resp = try sendIfRunningChecked(
+      IPCRequest(command: force ? .forceStop : .stop, identifier: identifier),
       via: client
-    ),
-      let vm = infoResp.vm,
-      vm.state.isActive
-    {
-      try control(
-        force ? .forceStop : .stop,
-        id: identifier,
-        verb: "Stopped",
-        via: client,
-        json: json
-      )
+    ) {
+      emit(resp, text: resp.message ?? "Stopped \(identifier)", json: json)
       return
     }
 
@@ -543,11 +530,9 @@ struct VetroCLI {
       identifier: identifier,
       in: try store.loadAll()
     )
-    throw VetroError.operation(
-      store.isLocked(id: cfg.id)
-        ? "'\(cfg.name)' is in use by another process"
-        : "'\(cfg.name)' is not running"
-    )
+    throw store.isLocked(id: cfg.id)
+      ? VetroError.inUse(cfg.name)
+      : VetroError.operation("\(cfg.name) is not running")
   }
 
   private static func control(

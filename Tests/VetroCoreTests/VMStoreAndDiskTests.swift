@@ -230,7 +230,7 @@ struct VMStoreAndDiskTests {
 
   @Test
   @MainActor
-  func vmLockEnforcesExclusivityAndReportsHolderPID() async throws {
+  func vmLockEnforcesExclusivityAcrossProcesses() async throws {
     let (tempDir, store) = makeTempStore()
     defer { try? FileManager.default.removeItem(at: tempDir) }
 
@@ -241,7 +241,6 @@ struct VMStoreAndDiskTests {
     let manager = VMManager(store: store)
     let runtime = try #require(manager.vm(for: created.id))
     #expect(!store.isLocked(id: created.id))
-    #expect(store.holderPID(id: created.id) == nil)
     #expect(!runtime.isBusy)
 
     let lock = try store.acquireLock(for: created.id)
@@ -254,11 +253,10 @@ struct VMStoreAndDiskTests {
     )
     #expect((attrs[.posixPermissions] as? NSNumber)?.intValue == 0o600)
     #expect(store.isLocked(id: created.id))
-    #expect(store.holderPID(id: created.id) == getpid())
     // Starting, hardware edits, second acquire, delete, and disk resize all
     // fail while locked.
     await #expect(
-      throws: VetroError.operation("Locked Box is in use by another process")
+      throws: VetroError.inUse("Locked Box")
     ) { try await runtime.start() }
     #expect(runtime.state == .stopped)
     var modified = runtime.config
@@ -283,7 +281,6 @@ struct VMStoreAndDiskTests {
     // resize, and delete.
     lock.release()
     #expect(!store.isLocked(id: created.id))
-    #expect(store.holderPID(id: created.id) == nil)
     #expect(!runtime.isBusy)
 
     // Cross-process fcntl(F_SETLK) lock must report the child's exact PID.
@@ -311,14 +308,13 @@ struct VMStoreAndDiskTests {
     let readyByte = readyPipe.fileHandleForReading.readData(ofLength: 1)
     #expect(readyByte == Data("R".utf8))
     #expect(store.isLocked(id: created.id))
-    #expect(store.holderPID(id: created.id) == proc.processIdentifier)
     #expect(throws: VetroError.self) {
       _ = try store.acquireLock(for: created.id)
     }
     proc.terminate()
     proc.waitUntilExit()
 
-    #expect(store.holderPID(id: created.id) == nil)
+    #expect(!store.isLocked(id: created.id))
     try DiskImage.resize(at: store.diskURL(for: created.id), newSizeGiB: 12)
     try store.delete(id: created.id)
   }

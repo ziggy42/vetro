@@ -151,18 +151,17 @@ echo "==> Copying sibling CLI to $CLI_DEST..."
 cp "$CLI_BIN" "$CLI_DEST"
 chmod 755 "$CLI_DEST"
 
-echo "==> Ad-hoc signing bundled CLI, Vetro.app, and sibling CLI with $ENTITLEMENTS..."
-codesign --force --sign - --entitlements "$ENTITLEMENTS" "$BUNDLED_CLI"
+# Only Vetro.app runs machines, so only it gets the virtualization entitlement.
+echo "==> Ad-hoc signing bundled CLI, Vetro.app ($ENTITLEMENTS), and sibling CLI..."
+codesign --force --sign - "$BUNDLED_CLI"
 codesign --force --sign - --entitlements "$ENTITLEMENTS" "$APP_BUNDLE"
-codesign --force --sign - --entitlements "$ENTITLEMENTS" "$CLI_DEST"
+codesign --force --sign - "$CLI_DEST"
 
 echo "==> Verifying signatures and entitlements..."
 codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
 codesign --verify --verbose=2 "$BUNDLED_CLI"
 codesign --verify --verbose=2 "$CLI_DEST"
 codesign -d --entitlements :- "$APP_BUNDLE" 2>/dev/null || true
-codesign -d --entitlements :- "$BUNDLED_CLI" 2>/dev/null || true
-codesign -d --entitlements :- "$CLI_DEST" 2>/dev/null || true
 
 echo "==> Ready:"
 echo "    App:         $APP_BUNDLE"

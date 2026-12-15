@@ -61,13 +61,9 @@ public struct VMInfo: Codable, Sendable, Equatable {
     self.lastStartedAt = config.lastStartedAt
   }
 
-  /// Snapshot of a machine read from disk without a live runtime: reported
-  /// as running when another process holds its lock.
+  /// Snapshot of a machine read from disk without a live runtime.
   public init(offline config: VMConfig, store: VMStore) {
-    self.init(
-      config: config,
-      state: store.isLocked(id: config.id) ? .running : .stopped
-    )
+    self.init(config: config, state: .stopped)
   }
 }
 
@@ -559,6 +555,9 @@ public final class IPCServer: @unchecked Sendable {
         return okVM("Updated \(rt.config.name)", rt)
       case .start, .pause, .resume, .stop, .forceStop:
         let rt = try resolve(request.identifier)
+        if [.stop, .forceStop].contains(request.command), !rt.state.isActive {
+          return .failure("\(rt.config.name) is not running")
+        }
         let prefix: String
         switch request.command {
         case .start:

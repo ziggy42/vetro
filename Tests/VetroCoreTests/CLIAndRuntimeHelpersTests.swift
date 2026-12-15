@@ -40,7 +40,7 @@ struct CLIAndRuntimeHelpersTests {
     }
   }
 
-  @Test func vmInfoOfflineReflectsExternalLock() throws {
+  @Test func vmInfoOfflineIgnoresOtherProcesses() throws {
     let dir = try makeShortTempDir()
     defer { try? FileManager.default.removeItem(at: dir) }
     let store = VMStore(baseDirectory: dir)
@@ -51,8 +51,9 @@ struct CLIAndRuntimeHelpersTests {
 
     let lock = try store.acquireLock(for: config.id)
     defer { lock.release() }
+    // Same answer as Vetro.app gives: starting it is what reports the lock.
     let locked = VMInfo(offline: config, store: store)
-    #expect(locked.state == .running)
+    #expect(locked.state == .stopped)
   }
 
   // MARK: - DHCP batching
@@ -214,13 +215,13 @@ struct CLIAndRuntimeHelpersTests {
       )
     }
 
-    #expect(throws: VetroError.operation("'Arch' is not running")) {
+    #expect(throws: VetroError.operation("Arch is not running")) {
       try stop()
     }
     let lock = try store.acquireLock(for: cfg.id)
     defer { lock.release() }
     #expect(
-      throws: VetroError.operation("'Arch' is in use by another process")
+      throws: VetroError.inUse("Arch")
     ) { try stop() }
   }
 }
