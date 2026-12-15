@@ -60,13 +60,11 @@ final class WorkspaceCoordinator {
     openWindow?(value: vm.id)
   }
 
+  /// Queued before revealing, so a manager appearing right away flushes it.
   func requestManagerPresentation(_ presentation: PendingManagerPresentation) {
+    pendingPresentation = presentation
     revealMainWindow()
-    if isManagerAttached {
-      apply(presentation)
-    } else {
-      pendingPresentation = presentation
-    }
+    flushPendingPresentation()
   }
 
   func flushPendingPresentation() {
