@@ -134,7 +134,8 @@ public final class VMRuntime: NSObject, Identifiable {
       let vzConfig = try VZConfigBuilder.build(
         for: config,
         store: store,
-        serialConsole: created
+        serialConsole: created,
+        resuming: restoring
       )
       canSaveState = (try? vzConfig.validateSaveRestoreSupport()) != nil
       let vm = VZVirtualMachine(configuration: vzConfig)
@@ -281,9 +282,7 @@ public final class VMRuntime: NSObject, Identifiable {
   public func ejectISO() async throws {
     // Restoring needs the exact devices it was saved with.
     guard state != .saved, !store.hasSavedState(id: id) else {
-      throw VetroError.operation(
-        "Resume \(config.name) before ejecting its installer image"
-      )
+      throw pausedOnDiskError
     }
     if let vm = virtualMachine, isGuestUp {
       for controller in vm.usbControllers {
@@ -300,6 +299,15 @@ public final class VMRuntime: NSObject, Identifiable {
     updated.isoPath = nil
     try store.save(updated)
     config = updated
+  }
+
+  /// A machine saved to disk must come back with the same devices, so it
+  /// can't be changed until it is shut down, or force stopped to start over.
+  private var pausedOnDiskError: VetroError {
+    .operation(
+      "\(config.name) is paused. Resume and shut it down before changing its "
+        + "hardware or sharing, or force stop it to start over."
+    )
   }
 
   /// Updates the VM configuration on disk. Hardware changes require stopped VM.
@@ -334,9 +342,10 @@ public final class VMRuntime: NSObject, Identifiable {
       || normalized.security != config.security || isoChanged
 
     if hardwareChanged {
-      if state.isActive || store.hasSavedState(id: id) {
+      if store.hasSavedState(id: id) { throw pausedOnDiskError }
+      if state.isActive {
         throw VetroError.operation(
-          "stop the VM before changing hardware or security settings"
+          "Shut down \(config.name) before changing its hardware or sharing"
         )
       }
       if store.isLocked(id: id) { throw VetroError.inUse(config.name) }

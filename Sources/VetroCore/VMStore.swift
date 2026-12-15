@@ -322,14 +322,14 @@ public final class VMStore: Sendable {
       lock = try acquireLock(for: sourceID)
     } catch VetroError.inUse {
       let source = try load(id: sourceID)
-      throw VetroError.alreadyRunning(
+      throw VetroError.operation(
         "Shut down \(source.name) before duplicating it."
       )
     }
     defer { lock.release() }
     let source = try load(id: sourceID)
     guard !hasSavedState(id: sourceID) else {
-      throw VetroError.alreadyRunning(
+      throw VetroError.operation(
         "Shut down \(source.name) before duplicating it."
       )
     }
@@ -481,7 +481,8 @@ public final class VMStore: Sendable {
     guard FileManager.default.fileExists(atPath: dir.path) else {
       throw VetroError.operation("Virtual machine not found: \(id)")
     }
-    let lock = try acquireLock(for: id)
+    let name = (try? load(id: id))?.name ?? "The machine"
+    let lock = try acquireLock(for: id, name: name)
     defer { lock.release() }
     try wrap("delete VM \(id)") { try FileManager.default.removeItem(at: dir) }
   }

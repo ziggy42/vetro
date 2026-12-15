@@ -206,7 +206,9 @@ struct VMStoreAndDiskTests {
       _ = try store.clone(id: source.id)
       Issue.record("clone should fail")
     } catch let error as VetroError {
-      guard case .alreadyRunning = error else { return }
+      guard case .operation(let message) = error,
+        message.hasPrefix("Shut down")
+      else { return }
       Issue.record("a broken lock file must not read as a running machine")
     }
   }
@@ -222,7 +224,7 @@ struct VMStoreAndDiskTests {
     defer { lock.release() }
 
     #expect(
-      throws: VetroError.alreadyRunning("Shut down Busy before duplicating it.")
+      throws: VetroError.operation("Shut down Busy before duplicating it.")
     ) { try store.clone(id: source.id) }
     #expect(try store.loadAll().count == 1)
   }
@@ -234,6 +236,22 @@ struct VMStoreAndDiskTests {
     #expect(VMState.saved.isPaused && VMState.paused.isPaused)
     #expect(!VMState.saved.isActive)
     #expect(!VMState.saved.isTransitioning)
+  }
+
+  @Test func deleteNamesTheMachineInUse() throws {
+    let (tempDir, store) = makeTempStore()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    var input = VMConfig.makeDefault(name: "Busy")
+    input.diskSizeGiB = 10
+    let config = try store.create(input)
+    let lock = try store.acquireLock(for: config.id)
+    defer { lock.release() }
+
+    #expect(throws: VetroError.inUse("Busy")) {
+      try store.delete(id: config.id)
+    }
+    #expect(try store.loadAll().count == 1)
   }
 
   @Test @MainActor func savedMachineLoadsPausedAndGuardsItsDisk() async throws {
@@ -283,8 +301,16 @@ struct VMStoreAndDiskTests {
     try Data("memory".utf8).write(to: store.savedStateURL(for: config.id))
     let runtime = VMRuntime(config: config, store: store)
 
-    // Ejecting would change the devices the memory was saved with.
-    await #expect(throws: VetroError.self) { try await runtime.ejectISO() }
+    // Ejecting would change the devices the memory was saved with, so both
+    // routes point at the way out instead of at each other.
+    let paused = VetroError.operation(
+      "Gone is paused. Resume and shut it down before changing its hardware "
+        + "or sharing, or force stop it to start over."
+    )
+    await #expect(throws: paused) { try await runtime.ejectISO() }
+    var ejected = config
+    ejected.isoPath = nil
+    #expect(throws: paused) { try runtime.updateConfig(ejected) }
     #expect(runtime.config.isoPath == iso.path)
 
     // A failure before the memory is used keeps it, so it can still be
@@ -292,7 +318,9 @@ struct VMStoreAndDiskTests {
     try FileManager.default.removeItem(at: iso)
     await #expect(throws: VetroError.self) { try await runtime.start() }
     #expect(runtime.state == .saved)
-    #expect(runtime.lastError != nil)
+    let message = try #require(runtime.lastError)
+    #expect(message.contains("Put it back to resume Gone"))
+    #expect(!message.contains("--eject-iso"))
     #expect(store.hasSavedState(id: config.id))
     #expect(!store.isLocked(id: config.id))
 

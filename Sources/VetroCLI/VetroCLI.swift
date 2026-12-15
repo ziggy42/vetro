@@ -6,8 +6,6 @@ import VetroCore
 @main
 struct VetroCLI {
   private static let jsonEncoder = VMStore.makeEncoder(pretty: true)
-  private static let appNotRunning =
-    "Vetro.app is not running (no active GUI machine session found)."
 
   @MainActor
   static func main() {
@@ -139,7 +137,7 @@ struct VetroCLI {
             IPCRequest(command: .ejectISO, identifier: id),
             via: client
           )
-        else { throw VetroError.operation(appNotRunning) }
+        else { throw VetroError.operation("Vetro closed; try again") }
         vm = try unwrapVM(ejectResp)
       } else {
         let cfg = try VMStore.resolveConfig(
@@ -165,7 +163,19 @@ struct VetroCLI {
         json: json
       )
     case .pause(let id):
-      try control(.pause, id: id, verb: "Paused", via: client, json: json)
+      if let resp = try sendIfRunningChecked(
+        IPCRequest(command: .pause, identifier: id),
+        via: client
+      ) {
+        emit(resp, text: resp.message ?? "Paused \(id)", json: json)
+        return
+      }
+      // With Vetro closed, nothing is running.
+      let cfg = try VMStore.resolveConfig(
+        identifier: id,
+        in: try store.loadAll()
+      )
+      throw VetroError.operation("\(cfg.name) is not running")
     case .resume(let id):
       if let resp = try sendIfRunningChecked(
         IPCRequest(command: .resume, identifier: id),
@@ -288,11 +298,12 @@ struct VetroCLI {
     fd sockFD: Int32,
     initialOutput: Data
   ) -> Bool {
+    // Vetro.app already strips stale device queries from the replayed recent
+    // output; everything from the guest still passes through one sanitizer.
     var sanitizer = TerminalOutputSanitizer(stripDeviceQueries: false)
     var escapeDetector = ConsoleEscapeDetector()
     if !initialOutput.isEmpty {
-      var replaySanitizer = TerminalOutputSanitizer(stripDeviceQueries: true)
-      let safe = replaySanitizer.sanitize([UInt8](initialOutput))
+      let safe = sanitizer.sanitize([UInt8](initialOutput))
       if !safe.isEmpty { _ = POSIXIO.writeAll(fd: STDOUT_FILENO, safe) }
     }
 
@@ -516,15 +527,18 @@ struct VetroCLI {
           + "'vetro \(command.rawValue)'."
       )
     }
-    try control(
-      command,
-      id: cfg.id.uuidString,
-      verb: verb,
-      hint: "Vetro.app is not responding. Retry "
-        + "'vetro \(command.rawValue) \(cfg.name)'.",
-      via: client,
-      json: json
-    )
+    guard
+      let resp = try sendIfRunningChecked(
+        IPCRequest(command: command, identifier: cfg.id.uuidString),
+        via: client
+      )
+    else {
+      throw VetroError.operation(
+        "Vetro.app is not responding. Retry "
+          + "'vetro \(command.rawValue) \(cfg.name)'."
+      )
+    }
+    emit(resp, text: resp.message ?? "\(verb) \(cfg.name)", json: json)
   }
 
   private static func launchCompanionApp(
@@ -618,23 +632,6 @@ struct VetroCLI {
     throw store.isLocked(id: cfg.id)
       ? VetroError.inUse(cfg.name)
       : VetroError.operation("\(cfg.name) is not running")
-  }
-
-  private static func control(
-    _ cmd: IPCCommand,
-    id: String,
-    verb: String,
-    hint: String = appNotRunning,
-    via client: IPCClient,
-    json: Bool
-  ) throws {
-    guard
-      let resp = try sendIfRunningChecked(
-        IPCRequest(command: cmd, identifier: id),
-        via: client
-      )
-    else { throw VetroError.operation(hint) }
-    emit(resp, text: resp.message ?? "\(verb) \(id)", json: json)
   }
 
   private static func confirmDelete(_ id: String, json: Bool) throws -> Bool {
