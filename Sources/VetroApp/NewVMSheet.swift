@@ -204,23 +204,23 @@ struct NewVMSheet: View {
     }
   }
 
+  /// Matches runs of letters, so `aarch64` never reads as Arch while
+  /// `fedora41` still reads as Fedora.
   private static func suggestIdentity(
     for filename: String
   ) -> (name: String, emoji: String)? {
-    let lower = filename.lowercased()
-    if lower.contains("ubuntu") && lower.contains("server") {
-      return ("Ubuntu Server", "🖥️")
+    let words = Set(
+      filename.lowercased()
+        .split { !$0.isLetter }
+        .map(String.init)
+    )
+    if words.contains("ubuntu") {
+      return words.contains("server")
+        ? ("Ubuntu Server", "🖥️") : ("Ubuntu Desktop", "🐧")
     }
-    if lower.contains("ubuntu") {
-      return ("Ubuntu Desktop", "🐧")
-    }
-    if lower.contains("fedora") {
-      return ("Fedora Workstation", "🦊")
-    }
-    if lower.contains("debian") {
-      return ("Debian Desktop", "🧪")
-    }
-    if lower.contains("arch") {
+    if words.contains("fedora") { return ("Fedora Workstation", "🦊") }
+    if words.contains("debian") { return ("Debian Desktop", "🧪") }
+    if words.contains("arch") || words.contains("archlinux") {
       return ("Arch Linux", "⚡")
     }
     return nil

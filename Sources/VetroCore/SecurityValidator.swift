@@ -388,7 +388,7 @@ public enum ISOInspector: Sendable {
     case .x64: label = "Intel/AMD (x86_64)"
     case .x86: label = "32-bit Intel/AMD (x86)"
     }
-    throw VetroError.unsupportedArchitecture(
+    throw VetroError.validation(
       "This image is built for \(label) computers. "
         + "Vetro runs 64-bit ARM (Apple Silicon) images — "
         + "please choose an ARM64 image instead."

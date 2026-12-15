@@ -220,8 +220,8 @@ public enum VMState: String, Codable, Sendable, Hashable {
 /// Typed errors surfaced by VetroCore operations.
 public enum VetroError: LocalizedError, Sendable, Equatable {
   case validation(String)
-  case unsupportedArchitecture(String)
   case ambiguousVMName(String)
+  /// Another Vetro app already serves this data directory.
   case alreadyRunning(String)
   case ipcError(String)
   case operation(String)
@@ -230,8 +230,7 @@ public enum VetroError: LocalizedError, Sendable, Equatable {
 
   public var errorDescription: String? {
     switch self {
-    case .validation(let msg), .unsupportedArchitecture(let msg),
-      .alreadyRunning(let msg), .operation(let msg):
+    case .validation(let msg), .alreadyRunning(let msg), .operation(let msg):
       return msg
     case .ambiguousVMName(let name):
       return "Multiple virtual machines match '\(name)'; specify a UUID instead"

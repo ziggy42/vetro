@@ -6,8 +6,6 @@ import VetroCore
 @main
 struct VetroCLI {
   private static let jsonEncoder = VMStore.makeEncoder(pretty: true)
-  private static let appNotRunning =
-    "Vetro.app is not running (no active GUI machine session found)."
 
   @MainActor
   static func main() {
@@ -37,7 +35,7 @@ struct VetroCLI {
   // MARK: - Command Dispatch
 
   @MainActor
-  private static func execute(
+  static func execute(
     _ invocation: CLIInvocation,
     store: VMStore,
     client: IPCClient
@@ -139,7 +137,7 @@ struct VetroCLI {
             IPCRequest(command: .ejectISO, identifier: id),
             via: client
           )
-        else { throw VetroError.operation(appNotRunning) }
+        else { throw VetroError.operation("Vetro closed; try again") }
         vm = try unwrapVM(ejectResp)
       } else {
         let cfg = try VMStore.resolveConfig(
@@ -165,7 +163,14 @@ struct VetroCLI {
         json: json
       )
     case .pause(let id):
-      try control(.pause, id: id, verb: "Paused", via: client, json: json)
+      try control(
+        .pause,
+        id: id,
+        verb: "Paused",
+        orElse: try notRunning(id, in: store),
+        via: client,
+        json: json
+      )
     case .resume(let id):
       if let resp = try sendIfRunningChecked(
         IPCRequest(command: .resume, identifier: id),
@@ -218,7 +223,7 @@ struct VetroCLI {
       )
 
     case .shell(let id):
-      try runShell(identifier: id, client: client)
+      try runShell(identifier: id, store: store, client: client)
     }
   }
 
@@ -288,11 +293,12 @@ struct VetroCLI {
     fd sockFD: Int32,
     initialOutput: Data
   ) -> Bool {
+    // Vetro.app already strips stale device queries from the replayed recent
+    // output; everything from the guest still passes through one sanitizer.
     var sanitizer = TerminalOutputSanitizer(stripDeviceQueries: false)
     var escapeDetector = ConsoleEscapeDetector()
     if !initialOutput.isEmpty {
-      var replaySanitizer = TerminalOutputSanitizer(stripDeviceQueries: true)
-      let safe = replaySanitizer.sanitize([UInt8](initialOutput))
+      let safe = sanitizer.sanitize([UInt8](initialOutput))
       if !safe.isEmpty { _ = POSIXIO.writeAll(fd: STDOUT_FILENO, safe) }
     }
 
@@ -346,10 +352,15 @@ struct VetroCLI {
     }
   }
 
-  private static func runShell(identifier: String, client: IPCClient) throws {
-    let (sockFD, vm, initialOutput) = try client.openConsole(
-      identifier: identifier
-    )
+  private static func runShell(
+    identifier: String,
+    store: VMStore,
+    client: IPCClient
+  ) throws {
+    guard let console = try client.openConsole(identifier: identifier) else {
+      throw try notRunning(identifier, in: store)
+    }
+    let (sockFD, vm, initialOutput) = console
     defer { Darwin.close(sockFD) }
 
     print(
@@ -520,8 +531,10 @@ struct VetroCLI {
       command,
       id: cfg.id.uuidString,
       verb: verb,
-      hint: "Vetro.app is not responding. Retry "
-        + "'vetro \(command.rawValue) \(cfg.name)'.",
+      orElse: .operation(
+        "Vetro.app is not responding. Retry "
+          + "'vetro \(command.rawValue) \(cfg.name)'."
+      ),
       via: client,
       json: json
     )
@@ -624,7 +637,7 @@ struct VetroCLI {
     _ cmd: IPCCommand,
     id: String,
     verb: String,
-    hint: String = appNotRunning,
+    orElse unreachable: @autoclosure () throws -> VetroError,
     via client: IPCClient,
     json: Bool
   ) throws {
@@ -633,8 +646,18 @@ struct VetroCLI {
         IPCRequest(command: cmd, identifier: id),
         via: client
       )
-    else { throw VetroError.operation(hint) }
+    else { throw try unreachable() }
     emit(resp, text: resp.message ?? "\(verb) \(id)", json: json)
+  }
+
+  /// With Vetro closed nothing runs; resolving still catches a typo and
+  /// names the machine.
+  private static func notRunning(
+    _ id: String,
+    in store: VMStore
+  ) throws -> VetroError {
+    let cfg = try VMStore.resolveConfig(identifier: id, in: try store.loadAll())
+    return .operation("\(cfg.name) is not running")
   }
 
   private static func confirmDelete(_ id: String, json: Bool) throws -> Bool {

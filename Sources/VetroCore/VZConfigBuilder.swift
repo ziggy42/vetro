@@ -64,7 +64,7 @@ public enum VZConfigBuilder: Sendable {
     vzConfig.pointingDevices = [
       VZUSBScreenCoordinatePointingDeviceConfiguration()
     ]
-    vzConfig.usbControllers = try buildUSBControllers(for: config)
+    vzConfig.usbControllers = try buildUSBControllers(for: config, store: store)
     vzConfig.storageDevices = try buildStorageDevices(for: config, store: store)
     vzConfig.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
 
@@ -97,7 +97,8 @@ public enum VZConfigBuilder: Sendable {
     }
 
     vzConfig.directorySharingDevices = try buildDirectorySharingDevices(
-      for: config
+      for: config,
+      store: store
     )
 
     if config.security.clipboardSharing {
@@ -155,16 +156,33 @@ public enum VZConfigBuilder: Sendable {
     return bootLoader
   }
 
+  /// A paused machine must come back with the devices it was saved with,
+  /// so a missing file can only be put back, or the session given up.
+  private static func advice(
+    _ fix: String,
+    _ config: VMConfig,
+    _ store: VMStore
+  ) -> String {
+    store.hasSavedState(id: config.id)
+      ? "Put it back to resume \(config.name), or force stop it to start over."
+      : fix
+  }
+
   private static func buildUSBControllers(
-    for config: VMConfig
+    for config: VMConfig,
+    store: VMStore
   ) throws -> [VZUSBControllerConfiguration] {
     let controller = VZXHCIControllerConfiguration()
     if let isoPath = config.isoPath {
       guard FileManager.default.fileExists(atPath: isoPath) else {
         throw VetroError.validation(
           "Installer image not found at '\(isoPath)'. "
-            + "Reconnect the drive, choose another image, or eject it in "
-            + "Settings (or run 'vetro set \(config.name) --eject-iso')."
+            + advice(
+              "Reconnect the drive, choose another image, or eject it in "
+                + "Settings (or run 'vetro set \(config.name) --eject-iso').",
+              config,
+              store
+            )
         )
       }
       let isoURL = try SecurityValidator.validateISOPath(isoPath)
@@ -207,7 +225,8 @@ public enum VZConfigBuilder: Sendable {
   }
 
   private static func buildDirectorySharingDevices(
-    for config: VMConfig
+    for config: VMConfig,
+    store: VMStore
   ) throws -> [VZDirectorySharingDeviceConfiguration] {
     guard !config.security.sharedFolders.isEmpty else { return [] }
     var dirs: [String: VZSharedDirectory] = [:]
@@ -216,7 +235,11 @@ public enum VZConfigBuilder: Sendable {
       guard FileManager.default.fileExists(atPath: folder.hostPath) else {
         throw VetroError.validation(
           "Shared folder not found at '\(folder.hostPath)'. "
-            + "Reconnect the drive or remove it in Settings."
+            + advice(
+              "Reconnect the drive or remove it in Settings.",
+              config,
+              store
+            )
         )
       }
       let url = try SecurityValidator.validateSharedFolderPath(folder.hostPath)

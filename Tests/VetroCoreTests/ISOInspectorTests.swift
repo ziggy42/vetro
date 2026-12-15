@@ -53,7 +53,7 @@ struct ISOInspectorTests {
     do {
       _ = try SecurityValidator.validateISOPath(url.path)
       Issue.record("Expected x86_64 ISO to be rejected")
-    } catch VetroError.unsupportedArchitecture(let message) {
+    } catch VetroError.validation(let message) {
       #expect(message.contains("x86_64"))
       #expect(message.contains("ARM64"))
     }

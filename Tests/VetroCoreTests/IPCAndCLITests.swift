@@ -798,10 +798,10 @@ struct IPCAndCLITests {
 
     let client = IPCClient(socketURL: store.socketURL)
     do {
-      let (fd, _, _) = try await Task.detached {
+      let console = try await Task.detached {
         try client.openConsole(identifier: "nonexistent")
       }.value
-      Darwin.close(fd)
+      if let console { Darwin.close(console.fd) }
       Issue.record("expected openConsole to fail for nonexistent machine")
     } catch let error as VetroError {
       let msg = error.localizedDescription
