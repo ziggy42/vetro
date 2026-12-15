@@ -177,6 +177,67 @@ struct VMStoreAndDiskTests {
     #expect(try store.loadAll().count == 1)
   }
 
+  @Test func savedStateReadsAsPausedForPeople() {
+    #expect(VMState.saved.displayName == "Paused")
+    #expect(VMState.paused.displayName == "Paused")
+    #expect(VMState.resuming.displayName == "Resuming…")
+    #expect(VMState.saved.isPaused && VMState.paused.isPaused)
+    #expect(!VMState.saved.isActive)
+    #expect(!VMState.saved.isTransitioning)
+  }
+
+  @Test @MainActor func savedMachineLoadsPausedAndGuardsItsDisk() async throws {
+    let (tempDir, store) = makeTempStore()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    var input = VMConfig.makeDefault(name: "Saved")
+    input.diskSizeGiB = 10
+    let config = try store.create(input)
+    #expect(!store.hasSavedState(id: config.id))
+    try Data("memory".utf8).write(to: store.savedStateURL(for: config.id))
+    #expect(store.hasSavedState(id: config.id))
+
+    let runtime = VMRuntime(config: config, store: store)
+    #expect(runtime.state == .saved)
+    #expect(runtime.isBusy)
+    #expect(!runtime.canDuplicate)
+    #expect(VMInfo(offline: config, store: store).state == .saved)
+
+    // Its disk must stay as saved: no clone, no hardware changes.
+    #expect(throws: VetroError.self) { try store.clone(id: config.id) }
+    var bigger = config
+    bigger.diskSizeGiB = 12
+    #expect(throws: VetroError.self) { try runtime.updateConfig(bigger) }
+    var renamed = config
+    renamed.name = "Renamed"
+    try runtime.updateConfig(renamed)
+
+    // Force stop forgets where it left off.
+    try await runtime.forceStop()
+    #expect(runtime.state == .stopped)
+    #expect(!store.hasSavedState(id: config.id))
+    #expect(runtime.canDuplicate)
+  }
+
+  @Test @MainActor func reloadPicksUpSavedStateChanges() throws {
+    let (tempDir, store) = makeTempStore()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    var input = VMConfig.makeDefault(name: "Reload")
+    input.diskSizeGiB = 10
+    let config = try store.create(input)
+    let manager = VMManager(store: store)
+    let runtime = try #require(manager.vm(for: config.id))
+    #expect(runtime.state == .stopped)
+
+    try Data("memory".utf8).write(to: store.savedStateURL(for: config.id))
+    manager.reload()
+    #expect(runtime.state == .saved)
+    store.discardSavedState(id: config.id)
+    manager.reload()
+    #expect(runtime.state == .stopped)
+  }
+
   @Test func sparseDiskCreationResizeAndProtection() throws {
     let (tempDir, store) = makeTempStore()
     defer { try? FileManager.default.removeItem(at: tempDir) }

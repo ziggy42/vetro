@@ -560,6 +560,26 @@ struct VetroCLI {
       identifier: identifier,
       in: try store.loadAll()
     )
+    if store.hasSavedState(id: cfg.id), !store.isLocked(id: cfg.id) {
+      guard force else {
+        throw VetroError.operation(
+          "'\(cfg.name)' is paused; resume it to shut it down, or use "
+            + "--force to discard where it left off"
+        )
+      }
+      store.discardSavedState(id: cfg.id)
+      notifyAppRefresh(via: client)
+      emit(
+        IPCResponse(
+          ok: true,
+          message: "Stopped \(cfg.name)",
+          vm: VMInfo(config: cfg, state: .stopped)
+        ),
+        text: "Stopped \(cfg.emoji) \(cfg.name)",
+        json: json
+      )
+      return
+    }
     throw VetroError.operation(
       store.isLocked(id: cfg.id)
         ? "'\(cfg.name)' is in use by another process"
@@ -651,7 +671,7 @@ struct VetroCLI {
   }
 
   private static func printInfo(_ vm: VMInfo) {
-    let stateLabel = vm.state.rawValue
+    let stateLabel = vm.state.displayName.lowercased()
     let ipLine = vm.ipAddress.map { "\nIP Address: \($0)" } ?? ""
     let isoLine: String =
       if let iso = vm.isoPath {

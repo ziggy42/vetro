@@ -64,9 +64,11 @@ public struct VMInfo: Codable, Sendable, Equatable {
   /// Snapshot of a machine read from disk without a live runtime: reported
   /// as running when another process holds its lock.
   public init(offline config: VMConfig, store: VMStore) {
+    let idle: VMState =
+      store.hasSavedState(id: config.id) ? .saved : .stopped
     self.init(
       config: config,
-      state: store.isLocked(id: config.id) ? .running : .stopped
+      state: store.isLocked(id: config.id) ? .running : idle
     )
   }
 }

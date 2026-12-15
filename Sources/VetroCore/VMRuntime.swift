@@ -15,6 +15,8 @@ public final class VMRuntime: NSObject, Identifiable {
   public private(set) var virtualMachine: VZVirtualMachine?
   public private(set) var serialConsole: SerialConsole?
   public private(set) var ipAddress: String?
+  /// Whether the live machine's devices allow saving it to disk.
+  public private(set) var canSaveState: Bool = false
 
   private let store: VMStore
   @ObservationIgnored private var shutdownHintTask: Task<Void, Never>?
@@ -23,7 +25,8 @@ public final class VMRuntime: NSObject, Identifiable {
   @ObservationIgnored private var inactiveWaiters:
     [UUID: CheckedContinuation<Void, Never>] = [:]
 
-  public var isBusy: Bool { state.isActive }
+  /// `true` unless the machine is fully off (stopped or failed).
+  public var isBusy: Bool { state.isActive || state == .saved }
 
   public var attachedISOName: String? {
     config.isoPath.map { URL(fileURLWithPath: $0).lastPathComponent }
@@ -87,6 +90,7 @@ public final class VMRuntime: NSObject, Identifiable {
     self.config = config
     self.store = store
     super.init()
+    if store.hasSavedState(id: id) { state = .saved }
   }
 
   public func makeInfo() -> VMInfo {
@@ -97,12 +101,14 @@ public final class VMRuntime: NSObject, Identifiable {
     )
   }
 
+  /// Boots the machine, or resumes it where it left off when it was saved.
   public func start() async throws {
-    guard state == .stopped || state == .error else {
+    guard state == .stopped || state == .error || state == .saved else {
       throw VetroError.operation(
         "cannot start VM while in \(state.displayName) state"
       )
     }
+    let restoring = store.hasSavedState(id: id)
 
     let acquired: VMLock
     do {
@@ -117,7 +123,8 @@ public final class VMRuntime: NSObject, Identifiable {
     ipRefreshTask?.cancel()
     ipRefreshTask = nil
     clearShutdownRequested()
-    state = .starting
+    canSaveState = false
+    state = restoring ? .resuming : .starting
 
     var console: SerialConsole?
     let lock: VMLock = acquired
@@ -130,13 +137,18 @@ public final class VMRuntime: NSObject, Identifiable {
         store: store,
         serialConsole: created
       )
+      canSaveState = (try? vzConfig.validateSaveRestoreSupport()) != nil
       let vm = VZVirtualMachine(configuration: vzConfig)
       vm.delegate = self
       vmLock = acquired
       serialConsole = created
       virtualMachine = vm
       startedVM = vm
-      try await vm.start()
+      if restoring {
+        try await restoreSavedState(into: vm)
+      } else {
+        try await vm.start()
+      }
       guard self.virtualMachine === vm else { return }
       state = .running
 
@@ -169,6 +181,7 @@ public final class VMRuntime: NSObject, Identifiable {
   }
 
   public func resume() async throws {
+    if state == .saved { return try await start() }
     try await transition(from: .paused, through: .resuming, to: .running) {
       try await $0.resume()
     }
@@ -203,13 +216,18 @@ public final class VMRuntime: NSObject, Identifiable {
 
   /// Sends a graceful ACPI shutdown request, resuming first if paused.
   public func stopGracefully() async throws {
-    if state == .paused { try await resume() }
+    if state.isPaused { try await resume() }
     try requestStop()
   }
 
   /// Immediately powers off the virtual machine.
   public func forceStop() async throws {
     clearShutdownRequested()
+    if state == .saved {
+      store.discardSavedState(id: id)
+      state = .stopped
+      return
+    }
     if state == .stopping {
       await waitUntilInactive()
       return
@@ -238,7 +256,7 @@ public final class VMRuntime: NSObject, Identifiable {
 
   /// Restarts gracefully (ACPI + grace period), falling back to `forceStop()`.
   public func restart(gracePeriodSeconds: TimeInterval = 15.0) async throws {
-    if state == .paused { try? await resume() }
+    if state.isPaused { try? await resume() }
     if state == .running {
       try? requestStop()
       await Self.waitUntilInactive(
@@ -299,7 +317,7 @@ public final class VMRuntime: NSObject, Identifiable {
       || normalized.security != config.security || isoChanged
 
     if hardwareChanged {
-      if state.isActive {
+      if state.isActive || store.hasSavedState(id: id) {
         throw VetroError.operation(
           "stop the VM before changing hardware or security settings"
         )
@@ -352,6 +370,47 @@ public final class VMRuntime: NSObject, Identifiable {
       config.emoji = updated.emoji
     } else {
       config = updated
+      if state != .error {
+        state = store.hasSavedState(id: id) ? .saved : .stopped
+      }
+    }
+  }
+
+  /// Saves the guest's memory to disk and powers the instance off, so the
+  /// next start resumes exactly where it left off.
+  public func save() async throws {
+    guard let vm = virtualMachine, state == .running || state == .paused
+    else {
+      throw VetroError.operation("VM is not running")
+    }
+    guard canSaveState else {
+      throw VetroError.operation(
+        "\(config.name) can't be saved with its current devices"
+      )
+    }
+    if state == .running { try await pause() }
+    guard self.virtualMachine === vm, state == .paused else {
+      throw VetroError.operation("\(config.name) could not be paused")
+    }
+
+    state = .pausing
+    let target = store.savedStateURL(for: id)
+    let temp = target.deletingLastPathComponent().appending(
+      path: ".state-\(UUID().uuidString).vzvmsave",
+      directoryHint: .notDirectory
+    )
+    do {
+      try await vm.saveMachineStateTo(url: temp)
+      try POSIXIO.check(chmod(temp.path, S_IRUSR | S_IWUSR) == 0, "chmod")
+      try POSIXIO.check(rename(temp.path, target.path) == 0, "rename")
+    } catch {
+      unlink(temp.path)
+      if self.virtualMachine === vm { state = mapVZState(vm.state) }
+      throw error
+    }
+    try? await vm.stop()
+    if self.virtualMachine === vm || virtualMachine == nil {
+      teardown(state: .saved, error: nil)
     }
   }
 
@@ -400,6 +459,24 @@ public final class VMRuntime: NSObject, Identifiable {
       lastError = error.localizedDescription
       throw error
     }
+  }
+
+  /// Loads the saved memory into `vm` and resumes it. The saved file is
+  /// removed before the guest runs again: its disk moves on from here, so
+  /// that memory must never be restored a second time.
+  private func restoreSavedState(into vm: VZVirtualMachine) async throws {
+    do {
+      try await vm.restoreMachineStateFrom(url: store.savedStateURL(for: id))
+    } catch {
+      store.discardSavedState(id: id)
+      throw VetroError.operation(
+        "\(config.name) couldn't continue where it left off, so it was "
+          + "turned off. Start it again to boot from scratch. "
+          + "(\(error.localizedDescription))"
+      )
+    }
+    store.discardSavedState(id: id)
+    try await vm.resume()
   }
 
   private func teardown(state newState: VMState, error: String?) {
@@ -583,6 +660,15 @@ public final class VMManager {
 
   public func vm(for id: UUID) -> VMRuntime? {
     vms.first { $0.id == id }
+  }
+
+  /// Saves every live machine to disk so it resumes after Vetro reopens.
+  /// Returns the machines that are still live because saving failed.
+  public func saveAllForQuit() async -> [VMRuntime] {
+    for runtime in vms where runtime.isGuestUp {
+      try? await runtime.save()
+    }
+    return vms.filter { $0.state.isActive }
   }
 
   public func stopAllRunning(gracePeriodSeconds: TimeInterval = 15.0) async {

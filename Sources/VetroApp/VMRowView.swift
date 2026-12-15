@@ -17,11 +17,11 @@ struct VMQuickActionsMenuContent: View {
     if vm.state == .running {
       Button("Pause", systemImage: "pause.fill") { onAction(vm, .pause) }
       Button("Shut Down", systemImage: "power") { onAction(vm, .shutDown) }
-    } else if vm.state == .paused {
+    } else if vm.state.isPaused {
       Button("Resume", systemImage: "play.fill") { onAction(vm, .resume) }
     }
 
-    if vm.state.isActive {
+    if vm.state.isActive || vm.state == .saved {
       Button("Force Stop", systemImage: "stop.circle") {
         onAction(vm, .forceStop)
       }
@@ -63,7 +63,7 @@ struct VMRowView: View {
 
   private var isDark: Bool { colorScheme == .dark }
   private var isRunning: Bool { vm.state == .running }
-  private var isActive: Bool { vm.state.isActive }
+  private var isActive: Bool { vm.isBusy }
 
   var body: some View {
     let pillShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -237,7 +237,7 @@ struct VMRowView: View {
   private var primaryActionLabel: String {
     switch vm.state {
     case .running: return "Open"
-    case .paused: return "Resume"
+    case .paused, .saved: return "Resume"
     case .starting: return "Starting…"
     case .stopping: return "Stopping…"
     default: return "Start"

@@ -155,8 +155,8 @@ final class WorkspaceCoordinator {
 
   func startOrResumeIfNeeded(_ vm: VMRuntime) {
     switch vm.state {
-    case .paused:
-      run(for: vm, when: [.paused]) { try await vm.resume() }
+    case .paused, .saved:
+      run(for: vm, when: [.paused, .saved]) { try await vm.resume() }
     case .stopped, .error:
       run(for: vm, when: [.stopped, .error]) {
         try await vm.start()
@@ -179,7 +179,7 @@ final class WorkspaceCoordinator {
     case .pause:
       run(for: vm, when: [.running]) { try await vm.pause() }
     case .resume:
-      run(for: vm, when: [.paused]) { try await vm.resume() }
+      run(for: vm, when: [.paused, .saved]) { try await vm.resume() }
       openConsole(vm.id)
     case .shutDown:
       do { try vm.requestStop() } catch {
@@ -300,7 +300,7 @@ final class VetroAppDelegate: NSObject, NSApplicationDelegate {
 
     for vm in activeVMs {
       let item = NSMenuItem(
-        title: "\(vm.state == .paused ? "Resume" : "Open") "
+        title: "\(vm.state.isPaused ? "Resume" : "Open") "
           + "\(vm.config.emoji) \(vm.config.name)",
         action: #selector(openMachineFromDock(_:)),
         keyEquivalent: ""
@@ -358,39 +358,47 @@ final class VetroAppDelegate: NSObject, NSApplicationDelegate {
     ipcServer = nil
   }
 
+  /// Quitting saves running and paused machines to disk, so they show as
+  /// Paused and resume where they left off next time. Only machines that
+  /// cannot be saved need a decision.
   func applicationShouldTerminate(
     _ sender: NSApplication
   ) -> NSApplication.TerminateReply {
-    let activeCount = manager.vms.filter { $0.state.isActive }.count
-    guard activeCount > 0 else {
+    guard manager.vms.contains(where: { $0.state.isActive }) else {
       ipcServer?.stop()
       ipcServer = nil
       return .terminateNow
     }
+    Task { @MainActor in
+      let unsaved = await manager.saveAllForQuit()
+      if !unsaved.isEmpty {
+        guard confirmShutDown(unsaved) else {
+          NSApp.reply(toApplicationShouldTerminate: false)
+          return
+        }
+        await manager.stopAllRunning()
+      }
+      ipcServer?.stop()
+      ipcServer = nil
+      NSApp.reply(toApplicationShouldTerminate: true)
+    }
+    return .terminateLater
+  }
 
+  private func confirmShutDown(_ vms: [VMRuntime]) -> Bool {
     NSApp.activate()
     let alert = NSAlert()
     alert.alertStyle = .warning
     alert.messageText =
-      activeCount == 1
-      ? "1 Virtual Machine Is Still Active"
-      : "\(activeCount) Virtual Machines Are Still Active"
+      vms.count == 1
+      ? "\(vms[0].config.name) Can’t Be Paused"
+      : "\(vms.count) Machines Can’t Be Paused"
     alert.informativeText =
-      "Quitting Vetro will stop active virtual machines. Save your work "
-      + "inside the machine before quitting."
-    alert.addButton(withTitle: "Stop All & Quit")
+      "Quitting Vetro will shut them down. Save your work inside the "
+      + "machine before quitting."
+    alert.addButton(withTitle: "Shut Down & Quit")
     alert.addButton(withTitle: "Cancel")
-    guard alert.runModal() == .alertFirstButtonReturn else {
-      return .terminateCancel
-    }
-
-    ipcServer?.stop()
-    ipcServer = nil
-    Task { @MainActor in
-      await manager.stopAllRunning()
-      NSApp.reply(toApplicationShouldTerminate: true)
-    }
-    return .terminateLater
+    return alert.runModal() == .alertFirstButtonReturn
   }
 }
 

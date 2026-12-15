@@ -188,12 +188,30 @@ public struct VMConfig: Identifiable, Codable, Sendable, Hashable {
 /// Lifecycle state of a virtual machine runtime.
 public enum VMState: String, Codable, Sendable, Hashable {
   case stopped, starting, running, pausing, paused, resuming, stopping, error
+  /// Off, with the guest's memory saved to disk so it resumes where it left
+  /// off. Shown to people as plain "Paused".
+  case saved
 
-  public var isActive: Bool { self != .stopped && self != .error }
+  /// `true` while a live machine instance exists (holding the VM lock).
+  public var isActive: Bool { ![.stopped, .saved, .error].contains(self) }
+  /// Paused in memory or saved to disk: either way Resume continues it.
+  public var isPaused: Bool { self == .paused || self == .saved }
   public var isTransitioning: Bool {
     [.starting, .pausing, .resuming, .stopping].contains(self)
   }
-  public var displayName: String { rawValue.capitalized }
+  /// Label for people: saved reads as paused, transitions end in "…".
+  public var displayName: String {
+    switch self {
+    case .stopped: "Stopped"
+    case .starting: "Starting…"
+    case .running: "Running"
+    case .pausing: "Pausing…"
+    case .paused, .saved: "Paused"
+    case .resuming: "Resuming…"
+    case .stopping: "Stopping…"
+    case .error: "Error"
+    }
+  }
 }
 
 /// Typed errors surfaced by VetroCore operations.

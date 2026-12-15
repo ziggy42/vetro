@@ -242,10 +242,11 @@ struct VMConsoleView: View {
 
   private var navigationSubtitle: String {
     if isBootingInConsole {
-      return VMState.starting.displayName
+      return vm.state == .saved
+        ? VMState.resuming.displayName : VMState.starting.displayName
     }
     switch vm.state {
-    case .paused, .starting, .pausing, .resuming, .stopping:
+    case .paused, .saved, .starting, .pausing, .resuming, .stopping:
       return vm.state.displayName
     case .running, .stopped, .error:
       return ""
@@ -254,13 +255,14 @@ struct VMConsoleView: View {
 
   private var overlayMessage: String? {
     if isBootingInConsole {
-      return "Starting \(vm.config.name)…"
+      return vm.state == .saved
+        ? "Resuming \(vm.config.name)…" : "Starting \(vm.config.name)…"
     }
     switch vm.state {
     case .pausing: return "Pausing \(vm.config.name)…"
     case .paused: return "\(vm.config.name) is Paused"
     case .resuming: return "Resuming \(vm.config.name)…"
-    case .starting, .stopped, .running, .stopping, .error: return nil
+    case .starting, .stopped, .saved, .running, .stopping, .error: return nil
     }
   }
 

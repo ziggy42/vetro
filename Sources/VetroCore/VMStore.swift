@@ -234,6 +234,21 @@ public final class VMStore: Sendable {
   public func diskURL(for id: UUID) -> URL { vmFile(id, "disk.img") }
   public func nvramURL(for id: UUID) -> URL { vmFile(id, "nvram.bin") }
   public func lockURL(for id: UUID) -> URL { vmFile(id, ".lock") }
+  public func savedStateURL(for id: UUID) -> URL {
+    vmFile(id, "state.vzvmsave")
+  }
+
+  /// `true` when the machine was saved to disk and resumes where it left off.
+  public func hasSavedState(id: UUID) -> Bool {
+    var info = stat()
+    return lstat(savedStateURL(for: id).path, &info) == 0
+      && (info.st_mode & S_IFMT) == S_IFREG
+  }
+
+  /// Forgets a saved machine state; the next start boots from scratch.
+  public func discardSavedState(id: UUID) {
+    unlink(savedStateURL(for: id).path)
+  }
 
   public func vmDirectoryExists(for id: UUID) -> Bool {
     FileManager.default.fileExists(atPath: vmDirectory(for: id).path)
@@ -302,7 +317,7 @@ public final class VMStore: Sendable {
   @discardableResult
   public func clone(id sourceID: UUID, name: String? = nil) throws -> VMConfig {
     let source = try load(id: sourceID)
-    guard !isLocked(id: sourceID) else {
+    guard !isLocked(id: sourceID), !hasSavedState(id: sourceID) else {
       throw VetroError.alreadyRunning(
         "Shut down \(source.name) before duplicating it."
       )
