@@ -505,6 +505,24 @@ struct IPCAndCLITests {
         )
     )
 
+    #expect(
+      try CLIParser.parse(["clone", "Base"])
+        == CLIInvocation(
+          command: .clone(identifier: "Base", name: nil),
+          json: false
+        )
+    )
+    #expect(
+      try CLIParser.parse(["clone", "Base", "--name", "Task 1", "--json"])
+        == CLIInvocation(
+          command: .clone(identifier: "Base", name: "Task 1"),
+          json: true
+        )
+    )
+    #expect(throws: CLIUsageError.self) {
+      try CLIParser.parse(["clone", "--name", "Task 1"])
+    }
+
     let created = try CLIParser.parse([
       "create", "Dev",
       "--iso", "/tmp/ubuntu.iso",

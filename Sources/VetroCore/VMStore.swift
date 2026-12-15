@@ -295,6 +295,69 @@ public final class VMStore: Sendable {
     return config
   }
 
+  /// Creates a new VM from a stopped one. The disk and EFI variables are
+  /// APFS clones (`clonefile`), so this is instant and shares unchanged
+  /// blocks with the source. The clone gets a fresh machine identifier and
+  /// MAC address; settings, sharing and security posture are copied as-is.
+  @discardableResult
+  public func clone(id sourceID: UUID, name: String? = nil) throws -> VMConfig {
+    let source = try load(id: sourceID)
+    guard !isLocked(id: sourceID) else {
+      throw VetroError.alreadyRunning(
+        "Stop \(source.name) before cloning it."
+      )
+    }
+    let lock = try acquireLock(for: sourceID)
+    defer { lock.release() }
+
+    var config = source
+    config.id = UUID()
+    config.name = try SecurityValidator.validateVMName(
+      name
+        ?? Self.uniqueName(base: source.name, existing: loadAll().map(\.name))
+    )
+    try ensureUniqueName(config.name)
+    config.createdAt = truncSec(Date())
+    config.lastStartedAt = nil
+    config.machineIdentifierData =
+      VZGenericMachineIdentifier().dataRepresentation
+    config.macAddress = VZMACAddress.randomLocallyAdministered().string
+    try SecurityValidator.validateConfig(config)
+
+    let dir = vmDirectory(for: config.id)
+    try ensurePrivateDirectory(at: dir)
+    do {
+      try Self.clonePrivateFile(
+        from: diskURL(for: sourceID),
+        to: diskURL(for: config.id)
+      )
+      if FileManager.default.fileExists(atPath: nvramURL(for: sourceID).path) {
+        try Self.clonePrivateFile(
+          from: nvramURL(for: sourceID),
+          to: nvramURL(for: config.id)
+        )
+      }
+      try save(config, alreadyValidated: true)
+    } catch {
+      try? FileManager.default.removeItem(at: dir)
+      throw error
+    }
+    return config
+  }
+
+  private static func clonePrivateFile(from src: URL, to dst: URL) throws {
+    if clonefile(src.path, dst.path, UInt32(CLONE_NOFOLLOW)) != 0 {
+      let code = errno
+      if code == ENOTSUP || code == EXDEV {
+        throw VetroError.operation(
+          "Cloning needs the Vetro data directory on an APFS volume."
+        )
+      }
+      try POSIXIO.check(false, "clone \(src.lastPathComponent)", code: code)
+    }
+    try POSIXIO.check(chmod(dst.path, S_IRUSR | S_IWUSR) == 0, "chmod 0600")
+  }
+
   /// Atomically writes a VM configuration with 0600 permissions.
   public func save(_ config: VMConfig) throws {
     try save(config, alreadyValidated: false)
