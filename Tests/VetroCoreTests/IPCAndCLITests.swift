@@ -1021,8 +1021,7 @@ struct IPCAndCLITests {
       VMInfo(
         config: VMConfig(
           id: id2, name: "Server", emoji: "🖥️", cpuCount: 2, memoryGiB: 2),
-        state: .running,
-        runningExternally: true
+        state: .running
       ),
     ]
     let table = CLIParser.formatTable(vms)

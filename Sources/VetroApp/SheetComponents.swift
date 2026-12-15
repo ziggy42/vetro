@@ -66,7 +66,6 @@ struct MachineIdentityRow: View {
   @Binding var emoji: String
   @Binding var name: String
   var status: VMState? = nil
-  var isLockedExternally: Bool = false
 
   var body: some View {
     HStack(alignment: .center, spacing: 14) {
@@ -78,10 +77,7 @@ struct MachineIdentityRow: View {
             .foregroundStyle(.secondary)
           if let status {
             Spacer()
-            StatusCapsule(
-              state: status,
-              isLockedExternally: isLockedExternally
-            )
+            StatusCapsule(state: status)
           }
         }
         TextField("Ubuntu Desktop", text: $name)

@@ -48,13 +48,11 @@ struct CLIAndRuntimeHelpersTests {
 
     let idle = VMInfo(offline: config, store: store)
     #expect(idle.state == .stopped)
-    #expect(!idle.runningExternally)
 
     let lock = try store.acquireLock(for: config.id)
     defer { lock.release() }
     let locked = VMInfo(offline: config, store: store)
     #expect(locked.state == .running)
-    #expect(locked.runningExternally)
   }
 
   // MARK: - DHCP batching
@@ -222,7 +220,7 @@ struct CLIAndRuntimeHelpersTests {
     let lock = try store.acquireLock(for: cfg.id)
     defer { lock.release() }
     #expect(
-      throws: VetroError.operation("'Arch' is running in another process")
+      throws: VetroError.operation("'Arch' is in use by another process")
     ) { try stop() }
   }
 }

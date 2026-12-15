@@ -115,7 +115,6 @@ struct VetroCLI {
           via: client
         ),
         let running = infoResp.vm,
-        !running.runningExternally,
         [.running, .paused].contains(running.state)
       {
         guard
@@ -133,7 +132,6 @@ struct VetroCLI {
         let runtime = VMRuntime(config: cfg, store: store)
         try runtime.updateConfig(try params.apply(to: cfg))
         notifyAppRefresh(via: client)
-        runtime.refreshExternalLockState()
         vm = runtime.makeInfo()
       }
       emit(
@@ -529,7 +527,6 @@ struct VetroCLI {
       via: client
     ),
       let vm = infoResp.vm,
-      !vm.runningExternally,
       vm.state.isActive
     {
       try control(
@@ -548,7 +545,7 @@ struct VetroCLI {
     )
     throw VetroError.operation(
       store.isLocked(id: cfg.id)
-        ? "'\(cfg.name)' is running in another process"
+        ? "'\(cfg.name)' is in use by another process"
         : "'\(cfg.name)' is not running"
     )
   }
@@ -637,8 +634,7 @@ struct VetroCLI {
   }
 
   private static func printInfo(_ vm: VMInfo) {
-    let stateLabel =
-      vm.runningExternally ? "running (elsewhere)" : vm.state.rawValue
+    let stateLabel = vm.state.rawValue
     let ipLine = vm.ipAddress.map { "\nIP Address: \($0)" } ?? ""
     let isoLine: String =
       if let iso = vm.isoPath {

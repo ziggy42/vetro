@@ -20,10 +20,6 @@ struct VMSettingsSheet: View {
     vm.isBusy
   }
 
-  private var isLockedExternally: Bool {
-    vm.isLockedExternally && !vm.state.isActive
-  }
-
   init(
     vm: VMRuntime,
     manager: VMManager,
@@ -42,8 +38,7 @@ struct VMSettingsSheet: View {
           MachineIdentityRow(
             emoji: $draft.emoji,
             name: $draft.name,
-            status: vm.state,
-            isLockedExternally: isLockedExternally
+            status: vm.state
           )
         }
 
@@ -129,7 +124,6 @@ struct VMSettingsSheet: View {
           onRequestDelete(vm)
         }
         .foregroundStyle(.red)
-        .disabled(isLockedExternally)
         Spacer()
         Button("Cancel") { dismiss() }
           .keyboardShortcut(.cancelAction)
@@ -151,7 +145,6 @@ struct VMSettingsSheet: View {
       handleISOSelection(result)
     }
     .task {
-      vm.refreshExternalLockState()
       diskUsage = vm.diskUsageBytes()
     }
     .task(id: draft.isoPath) {
@@ -182,10 +175,8 @@ struct VMSettingsSheet: View {
               .font(.caption)
               .lineLimit(1)
               .truncationMode(.middle)
-            if !isLockedExternally {
-              Button("Eject") { ejectLiveISO() }
-                .controlSize(.small)
-            }
+            Button("Eject") { ejectLiveISO() }
+              .controlSize(.small)
           }
         }
       }
@@ -241,7 +232,6 @@ struct VMSettingsSheet: View {
 
   private func saveChanges() {
     errorMessage = nil
-    vm.refreshExternalLockState()
     var toSave = isLocked ? vm.config : draft
     if isLocked {
       toSave.name = draft.name
