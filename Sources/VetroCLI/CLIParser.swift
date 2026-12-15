@@ -452,7 +452,7 @@ enum CLIParser: Sendable {
       + vms.map { vm in
         [
           "\(vm.emoji) \(vm.name)",
-          vm.state.rawValue,
+          vm.state.displayName.lowercased(),
           vm.ipAddress ?? "-",
           vm.id.uuidString,
         ]

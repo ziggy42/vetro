@@ -167,7 +167,29 @@ struct VetroCLI {
     case .pause(let id):
       try control(.pause, id: id, verb: "Paused", via: client, json: json)
     case .resume(let id):
-      try control(.resume, id: id, verb: "Resumed", via: client, json: json)
+      if let resp = try sendIfRunningChecked(
+        IPCRequest(command: .resume, identifier: id),
+        via: client
+      ) {
+        emit(resp, text: resp.message ?? "Resumed \(id)", json: json)
+        return
+      }
+      // A machine saved on quit resumes by opening Vetro, like `start`.
+      let cfg = try VMStore.resolveConfig(
+        identifier: id,
+        in: try store.loadAll()
+      )
+      guard store.hasSavedState(id: cfg.id) else {
+        throw VetroError.operation("\(cfg.name) is not paused")
+      }
+      try openAppAndSend(
+        .resume,
+        to: cfg,
+        verb: "Resumed",
+        store: store,
+        client: client,
+        json: json
+      )
     case .stop(let id, let force):
       try stopVM(
         identifier: id,
@@ -453,8 +475,33 @@ struct VetroCLI {
       identifier: identifier,
       in: try store.loadAll()
     )
-    if store.isLocked(id: cfg.id) { throw VetroError.inUse(cfg.name) }
+    try openAppAndSend(
+      .start,
+      to: cfg,
+      verb: "Started",
+      store: store,
+      client: client,
+      json: json,
+      resolveApp: resolveApp,
+      launchApp: launchApp,
+      waitTimeout: waitTimeout
+    )
+  }
 
+  /// Opens Vetro.app (which hosts every machine) and sends it `command`.
+  private static func openAppAndSend(
+    _ command: IPCCommand,
+    to cfg: VMConfig,
+    verb: String,
+    store: VMStore,
+    client: IPCClient,
+    json: Bool,
+    resolveApp: () -> URL? = { resolveAppBundleURL() },
+    launchApp: (URL, URL) throws -> Void = launchCompanionApp,
+    waitTimeout: Duration = .seconds(15)
+  ) throws {
+    // Fail before launching anything if another process holds it.
+    if store.isLocked(id: cfg.id) { throw VetroError.inUse(cfg.name) }
     guard let appURL = resolveApp() else {
       throw VetroError.operation("Vetro.app not found. Open Vetro.app first.")
     }
@@ -466,14 +513,15 @@ struct VetroCLI {
     guard listening else {
       throw VetroError.operation(
         "Vetro.app is still opening; once it finishes launching, retry "
-          + "'vetro start'."
+          + "'vetro \(command.rawValue)'."
       )
     }
     try control(
-      .start,
+      command,
       id: cfg.id.uuidString,
-      verb: "Started",
-      hint: "Vetro.app is not responding. Retry 'vetro start \(cfg.name)'.",
+      verb: verb,
+      hint: "Vetro.app is not responding. Retry "
+        + "'vetro \(command.rawValue) \(cfg.name)'.",
       via: client,
       json: json
     )
@@ -547,6 +595,26 @@ struct VetroCLI {
       identifier: identifier,
       in: try store.loadAll()
     )
+    if store.hasSavedState(id: cfg.id) {
+      guard force else {
+        throw VetroError.operation(
+          "\(cfg.name) is paused; resume it to shut it down, or use "
+            + "--force to discard where it left off"
+        )
+      }
+      try store.discardSavedState(id: cfg.id, name: cfg.name)
+      notifyAppRefresh(via: client)
+      emit(
+        IPCResponse(
+          ok: true,
+          message: "Stopped \(cfg.name)",
+          vm: VMInfo(config: cfg, state: .stopped)
+        ),
+        text: "Stopped \(cfg.emoji) \(cfg.name)",
+        json: json
+      )
+      return
+    }
     throw store.isLocked(id: cfg.id)
       ? VetroError.inUse(cfg.name)
       : VetroError.operation("\(cfg.name) is not running")
@@ -636,7 +704,7 @@ struct VetroCLI {
   }
 
   private static func printInfo(_ vm: VMInfo) {
-    let stateLabel = vm.state.rawValue
+    let stateLabel = vm.state.displayName.lowercased()
     let ipLine = vm.ipAddress.map { "\nIP Address: \($0)" } ?? ""
     let isoLine: String =
       if let iso = vm.isoPath {

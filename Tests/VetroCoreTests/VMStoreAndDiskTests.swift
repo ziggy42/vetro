@@ -227,6 +227,104 @@ struct VMStoreAndDiskTests {
     #expect(try store.loadAll().count == 1)
   }
 
+  @Test func savedStateReadsAsPausedForPeople() {
+    #expect(VMState.saved.displayName == "Paused")
+    #expect(VMState.paused.displayName == "Paused")
+    #expect(VMState.resuming.displayName == "Resuming…")
+    #expect(VMState.saved.isPaused && VMState.paused.isPaused)
+    #expect(!VMState.saved.isActive)
+    #expect(!VMState.saved.isTransitioning)
+  }
+
+  @Test @MainActor func savedMachineLoadsPausedAndGuardsItsDisk() async throws {
+    let (tempDir, store) = makeTempStore()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    var input = VMConfig.makeDefault(name: "Saved")
+    input.diskSizeGiB = 10
+    let config = try store.create(input)
+    #expect(!store.hasSavedState(id: config.id))
+    try Data("memory".utf8).write(to: store.savedStateURL(for: config.id))
+    #expect(store.hasSavedState(id: config.id))
+
+    let runtime = VMRuntime(config: config, store: store)
+    #expect(runtime.state == .saved)
+    #expect(runtime.isBusy)
+    #expect(!runtime.canDuplicate)
+    #expect(VMInfo(offline: config, store: store).state == .saved)
+
+    // Its disk must stay as saved: no clone, no hardware changes.
+    #expect(throws: VetroError.self) { try store.clone(id: config.id) }
+    var bigger = config
+    bigger.diskSizeGiB = 12
+    #expect(throws: VetroError.self) { try runtime.updateConfig(bigger) }
+    var renamed = config
+    renamed.name = "Renamed"
+    try runtime.updateConfig(renamed)
+
+    // Force stop forgets where it left off.
+    try await runtime.forceStop()
+    #expect(runtime.state == .stopped)
+    #expect(!store.hasSavedState(id: config.id))
+    #expect(runtime.canDuplicate)
+  }
+
+  @Test @MainActor func failedResumeKeepsTheSavedMachinePaused() async throws {
+    let (tempDir, store) = makeTempStore()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    try store.ensureDirectories()
+    let iso = tempDir.appendingPathComponent("installer.iso")
+    try Data(count: 4096).write(to: iso)
+    var input = VMConfig.makeDefault(name: "Gone")
+    input.diskSizeGiB = 10
+    input.isoPath = iso.path
+    let config = try store.create(input)
+    try Data("memory".utf8).write(to: store.savedStateURL(for: config.id))
+    let runtime = VMRuntime(config: config, store: store)
+
+    // Ejecting would change the devices the memory was saved with.
+    await #expect(throws: VetroError.self) { try await runtime.ejectISO() }
+    #expect(runtime.config.isoPath == iso.path)
+
+    // A failure before the memory is used keeps it, so it can still be
+    // resumed once the image is back, or force-stopped.
+    try FileManager.default.removeItem(at: iso)
+    await #expect(throws: VetroError.self) { try await runtime.start() }
+    #expect(runtime.state == .saved)
+    #expect(runtime.lastError != nil)
+    #expect(store.hasSavedState(id: config.id))
+    #expect(!store.isLocked(id: config.id))
+
+    // Discarding takes the lock, so it cannot race a resume.
+    let lock = try store.acquireLock(for: config.id)
+    #expect(throws: VetroError.inUse("Gone")) {
+      try store.discardSavedState(id: config.id, name: "Gone")
+    }
+    lock.release()
+    try store.discardSavedState(id: config.id, name: "Gone")
+    #expect(!store.hasSavedState(id: config.id))
+  }
+
+  @Test @MainActor func reloadPicksUpSavedStateChanges() throws {
+    let (tempDir, store) = makeTempStore()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    var input = VMConfig.makeDefault(name: "Reload")
+    input.diskSizeGiB = 10
+    let config = try store.create(input)
+    let manager = VMManager(store: store)
+    let runtime = try #require(manager.vm(for: config.id))
+    #expect(runtime.state == .stopped)
+
+    try Data("memory".utf8).write(to: store.savedStateURL(for: config.id))
+    manager.reload()
+    #expect(runtime.state == .saved)
+    try store.discardSavedState(id: config.id, name: config.name)
+    manager.reload()
+    #expect(runtime.state == .stopped)
+  }
+
   @Test func sparseDiskCreationResizeAndProtection() throws {
     let (tempDir, store) = makeTempStore()
     defer { try? FileManager.default.removeItem(at: tempDir) }

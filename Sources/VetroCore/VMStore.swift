@@ -223,6 +223,34 @@ public final class VMStore: Sendable {
   public func diskURL(for id: UUID) -> URL { vmFile(id, "disk.img") }
   public func nvramURL(for id: UUID) -> URL { vmFile(id, "nvram.bin") }
   public func lockURL(for id: UUID) -> URL { vmFile(id, ".lock") }
+  public func savedStateURL(for id: UUID) -> URL {
+    vmFile(id, "state.vzvmsave")
+  }
+  /// Where a save in progress is written; renamed into place when complete.
+  internal func savingStateURL(for id: UUID) -> URL {
+    vmFile(id, ".state.vzvmsave.tmp")
+  }
+
+  /// `true` when the machine was saved to disk and resumes where it left off.
+  public func hasSavedState(id: UUID) -> Bool {
+    var info = stat()
+    return lstat(savedStateURL(for: id).path, &info) == 0
+      && (info.st_mode & S_IFMT) == S_IFREG
+  }
+
+  /// Forgets a saved machine state so the next start boots from scratch.
+  /// Takes the machine's lock, so it never races a resume.
+  public func discardSavedState(id: UUID, name: String) throws {
+    let lock = try acquireLock(for: id, name: name)
+    defer { lock.release() }
+    removeSavedState(id: id)
+  }
+
+  /// Removes the saved state (and any interrupted save) with the lock held.
+  internal func removeSavedState(id: UUID) {
+    unlink(savedStateURL(for: id).path)
+    unlink(savingStateURL(for: id).path)
+  }
 
   public func vmDirectoryExists(for id: UUID) -> Bool {
     FileManager.default.fileExists(atPath: vmDirectory(for: id).path)
@@ -300,6 +328,11 @@ public final class VMStore: Sendable {
     }
     defer { lock.release() }
     let source = try load(id: sourceID)
+    guard !hasSavedState(id: sourceID) else {
+      throw VetroError.alreadyRunning(
+        "Shut down \(source.name) before duplicating it."
+      )
+    }
     let others = try loadAll()
 
     var config = source

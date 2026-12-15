@@ -175,8 +175,10 @@ struct VMSettingsSheet: View {
               .font(.caption)
               .lineLimit(1)
               .truncationMode(.middle)
-            Button("Eject") { ejectLiveISO() }
-              .controlSize(.small)
+            if vm.isGuestUp {
+              Button("Eject") { ejectLiveISO() }
+                .controlSize(.small)
+            }
           }
         }
       }

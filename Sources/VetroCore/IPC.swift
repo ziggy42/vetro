@@ -63,7 +63,10 @@ public struct VMInfo: Codable, Sendable, Equatable {
 
   /// Snapshot of a machine read from disk without a live runtime.
   public init(offline config: VMConfig, store: VMStore) {
-    self.init(config: config, state: .stopped)
+    self.init(
+      config: config,
+      state: store.hasSavedState(id: config.id) ? .saved : .stopped
+    )
   }
 }
 
@@ -540,6 +543,9 @@ public final class IPCServer: @unchecked Sendable {
 
   @MainActor
   private func handle(_ request: IPCRequest) async -> IPCResponse {
+    if request.command.isLifecycleMutation, manager.isQuitting {
+      return .failure("Vetro is quitting")
+    }
     do {
       switch request.command {
       case .list:
@@ -555,7 +561,7 @@ public final class IPCServer: @unchecked Sendable {
         return okVM("Updated \(rt.config.name)", rt)
       case .start, .pause, .resume, .stop, .forceStop:
         let rt = try resolve(request.identifier)
-        if [.stop, .forceStop].contains(request.command), !rt.state.isActive {
+        if [.stop, .forceStop].contains(request.command), !rt.state.isBusy {
           return .failure("\(rt.config.name) is not running")
         }
         let prefix: String

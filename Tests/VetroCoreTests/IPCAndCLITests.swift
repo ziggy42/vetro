@@ -19,6 +19,37 @@ struct IPCAndCLITests {
 
   @Test
   @MainActor
+  func ipcRefusesLifecycleChangesWhileQuitting() async throws {
+    let dir = try makeShortTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = VMStore(baseDirectory: dir)
+    var input = VMConfig.makeDefault(name: "Quitter")
+    input.diskSizeGiB = 10
+    _ = try store.create(input)
+    let manager = VMManager(store: store)
+    let server = IPCServer(manager: manager)
+    try server.start()
+    defer { server.stop() }
+    let client = IPCClient(socketURL: store.socketURL)
+
+    manager.isQuitting = true
+    let start = try await Task.detached {
+      try #require(
+        try client.sendIfRunning(
+          IPCRequest(command: .start, identifier: "Quitter")
+        )
+      )
+    }.value
+    #expect(!start.ok)
+    #expect(start.error == "Vetro is quitting")
+    let list = try await Task.detached {
+      try #require(try client.sendIfRunning(IPCRequest(command: .list)))
+    }.value
+    #expect(list.ok)
+  }
+
+  @Test
+  @MainActor
   func ipcListCreateInfoAndDeleteRoundTrip() async throws {
     let dir = try makeShortTempDir()
     defer { try? FileManager.default.removeItem(at: dir) }

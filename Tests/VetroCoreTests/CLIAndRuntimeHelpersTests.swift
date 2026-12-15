@@ -228,4 +228,26 @@ struct CLIAndRuntimeHelpersTests {
         == "Arch is in use by another process"
     )
   }
+
+  @Test func stopWithoutAppDiscardsSavedStateOnlyWhenForced() throws {
+    let dir = try makeShortTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = VMStore(baseDirectory: dir)
+    let cfg = try store.create(VMConfig.makeDefault(name: "Arch"))
+    try Data("memory".utf8).write(to: store.savedStateURL(for: cfg.id))
+    let stop = { (force: Bool) in
+      try VetroCLI.stopVM(
+        identifier: "Arch",
+        force: force,
+        store: store,
+        client: IPCClient(socketURL: store.socketURL),
+        json: true
+      )
+    }
+
+    #expect(throws: VetroError.self) { try stop(false) }
+    #expect(store.hasSavedState(id: cfg.id))
+    try stop(true)
+    #expect(!store.hasSavedState(id: cfg.id))
+  }
 }

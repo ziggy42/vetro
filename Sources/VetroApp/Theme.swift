@@ -32,7 +32,8 @@ enum VetroTheme {
   static func statusColor(for state: VMState) -> Color {
     switch state {
     case .running: return .green
-    case .paused, .pausing, .resuming, .starting, .stopping: return .orange
+    case .paused, .saved, .pausing, .resuming, .starting, .stopping:
+      return .orange
     case .error: return .red
     case .stopped: return .secondary
     }
