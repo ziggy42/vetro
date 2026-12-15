@@ -12,14 +12,12 @@ public enum VZConfigBuilder: Sendable {
   public static func build(
     for config: VMConfig,
     store: VMStore,
-    serialConsole: SerialConsole? = nil,
-    headless: Bool = false
+    serialConsole: SerialConsole? = nil
   ) throws -> VZVirtualMachineConfiguration {
     let vzConfig = try buildUnvalidated(
       for: config,
       store: store,
-      serialConsole: serialConsole,
-      headless: headless
+      serialConsole: serialConsole
     )
     do {
       try vzConfig.validate()
@@ -36,8 +34,7 @@ public enum VZConfigBuilder: Sendable {
   public static func buildUnvalidated(
     for config: VMConfig,
     store: VMStore,
-    serialConsole: SerialConsole? = nil,
-    headless: Bool = false
+    serialConsole: SerialConsole? = nil
   ) throws -> VZVirtualMachineConfiguration {
     // Re-validate immediately before boot to close TOCTOU gaps.
     try SecurityValidator.validateConfig(config, validateISO: false)
@@ -55,20 +52,18 @@ public enum VZConfigBuilder: Sendable {
 
     vzConfig.bootLoader = try buildBootLoader(for: config, store: store)
 
-    if !headless {
-      let graphics = VZVirtioGraphicsDeviceConfiguration()
-      graphics.scanouts = [
-        VZVirtioGraphicsScanoutConfiguration(
-          widthInPixels: config.displayWidth,
-          heightInPixels: config.displayHeight
-        )
-      ]
-      vzConfig.graphicsDevices = [graphics]
-      vzConfig.keyboards = [VZUSBKeyboardConfiguration()]
-      vzConfig.pointingDevices = [
-        VZUSBScreenCoordinatePointingDeviceConfiguration()
-      ]
-    }
+    let graphics = VZVirtioGraphicsDeviceConfiguration()
+    graphics.scanouts = [
+      VZVirtioGraphicsScanoutConfiguration(
+        widthInPixels: config.displayWidth,
+        heightInPixels: config.displayHeight
+      )
+    ]
+    vzConfig.graphicsDevices = [graphics]
+    vzConfig.keyboards = [VZUSBKeyboardConfiguration()]
+    vzConfig.pointingDevices = [
+      VZUSBScreenCoordinatePointingDeviceConfiguration()
+    ]
     vzConfig.usbControllers = try buildUSBControllers(for: config)
     vzConfig.storageDevices = try buildStorageDevices(for: config, store: store)
     vzConfig.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]

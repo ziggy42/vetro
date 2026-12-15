@@ -100,7 +100,7 @@ public final class VMRuntime: NSObject, Identifiable {
     )
   }
 
-  public func start(headless: Bool = false) async throws {
+  public func start() async throws {
     guard state == .stopped || state == .error else {
       throw VetroError.operation(
         "cannot start VM while in \(state.displayName) state"
@@ -132,8 +132,7 @@ public final class VMRuntime: NSObject, Identifiable {
       let vzConfig = try VZConfigBuilder.build(
         for: config,
         store: store,
-        serialConsole: created,
-        headless: headless
+        serialConsole: created
       )
       let vm = VZVirtualMachine(configuration: vzConfig)
       vm.delegate = self

@@ -80,7 +80,6 @@ enum CLICommand: Sendable, Equatable {
   case create(CreateVMParams)
   case set(identifier: String, params: UpdateVMParams)
   case start(identifier: String)
-  case run(identifier: String)
   case shell(identifier: String)
   case pause(identifier: String)
   case resume(identifier: String)
@@ -112,7 +111,6 @@ enum CLIParser: Sendable {
       create <name> --iso <path>         Create a new machine
       set <name|emoji|id> [options]      Update a machine's settings
       start <name|emoji|id>              Start in Vetro.app (launches if needed)
-      run <name|emoji|id>                Run headless in this terminal (serial)
       shell <name|emoji|id>              Attach native terminal to VM console
       pause <name|emoji|id>              Pause a running machine
       resume <name|emoji|id>             Resume a paused machine
@@ -228,8 +226,6 @@ enum CLIParser: Sendable {
       command = .set(identifier: id, params: params)
     case "start":
       command = .start(identifier: try parseIdentifier(rest, command: "start"))
-    case "run":
-      command = .run(identifier: try parseIdentifier(rest, command: "run"))
     case "shell":
       command = .shell(identifier: try parseIdentifier(rest, command: "shell"))
     case "pause":

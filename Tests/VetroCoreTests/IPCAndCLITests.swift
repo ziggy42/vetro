@@ -466,12 +466,8 @@ struct IPCAndCLITests {
       try CLIParser.parse(["start", "Ubuntu"])
         == CLIInvocation(command: .start(identifier: "Ubuntu"), json: false)
     )
-    #expect(
-      try CLIParser.parse(["run", "Ubuntu"])
-        == CLIInvocation(command: .run(identifier: "Ubuntu"), json: false)
-    )
     #expect(throws: CLIUsageError.self) {
-      _ = try CLIParser.parse(["run", "Ubuntu", "--headless"])
+      _ = try CLIParser.parse(["run", "Ubuntu"])
     }
     #expect(
       try CLIParser.parse(["shell", "🐧"])
