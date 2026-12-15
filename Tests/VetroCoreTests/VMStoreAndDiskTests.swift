@@ -161,6 +161,33 @@ struct VMStoreAndDiskTests {
     }
   }
 
+  @Test func cloneRefusesSymlinkedDisk() throws {
+    let (tempDir, store) = makeTempStore()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    var input = VMConfig.makeDefault(name: "Linked")
+    input.diskSizeGiB = 10
+    let source = try store.create(input)
+    let target = tempDir.appendingPathComponent("elsewhere.img")
+    try Data("secret".utf8).write(to: target)
+    try FileManager.default.setAttributes(
+      [.posixPermissions: 0o644],
+      ofItemAtPath: target.path
+    )
+    let disk = store.diskURL(for: source.id)
+    try FileManager.default.removeItem(at: disk)
+    try FileManager.default.createSymbolicLink(
+      at: disk,
+      withDestinationURL: target
+    )
+
+    #expect(throws: VetroError.self) { try store.clone(id: source.id) }
+    let mode = try FileManager.default.attributesOfItem(atPath: target.path)[
+      .posixPermissions]
+    #expect((mode as? NSNumber)?.intValue == 0o644)
+    #expect(try store.loadAll().count == 1)
+  }
+
   @Test func cloneRefusesRunningSource() throws {
     let (tempDir, store) = makeTempStore()
     defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -171,9 +198,9 @@ struct VMStoreAndDiskTests {
     let lock = try store.acquireLock(for: source.id)
     defer { lock.release() }
 
-    #expect(throws: VetroError.self) {
-      try store.clone(id: source.id)
-    }
+    #expect(
+      throws: VetroError.alreadyRunning("Shut down Busy before duplicating it.")
+    ) { try store.clone(id: source.id) }
     #expect(try store.loadAll().count == 1)
   }
 

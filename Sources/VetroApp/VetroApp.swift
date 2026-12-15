@@ -204,9 +204,13 @@ final class WorkspaceCoordinator {
     }
   }
 
+  /// Like Finder's Duplicate, selects the copy so ⌘, renames it and
+  /// Return starts it.
   func duplicateVM(_ vm: VMRuntime) {
     guard vm.canDuplicate else { return }
-    do { try manager.duplicateVM(id: vm.id) } catch {
+    do {
+      selectedVMID = try manager.duplicateVM(id: vm.id).id
+    } catch {
       presentError(error.localizedDescription)
     }
   }
