@@ -29,15 +29,9 @@ public final class VMRuntime: NSObject, Identifiable {
   @ObservationIgnored private var inactiveWaiters:
     [UUID: CheckedContinuation<Void, Never>] = [:]
 
-  /// `true` unless the machine is fully off (stopped or failed).
-  public var isBusy: Bool { state.isBusy }
-
   public var attachedISOName: String? {
     config.isoPath.map { URL(fileURLWithPath: $0).lastPathComponent }
   }
-
-  /// `true` when the machine is off, so its disk can be copied.
-  public var canDuplicate: Bool { !isBusy }
 
   /// `true` while the guest OS is booted (running or paused).
   public var isGuestUp: Bool { state == .running || state == .paused }
@@ -336,12 +330,14 @@ public final class VMRuntime: NSObject, Identifiable {
       || normalized.displayHeight != config.displayHeight
       || normalized.security != config.security || isoChanged
 
-    if hardwareChanged {
-      if state.isActive || store.hasSavedState(id: id) {
-        throw mustShutDownError
-      }
-      if store.isLocked(id: id) { throw VetroError.inUse(config.name) }
-    }
+    if hardwareChanged, state.isActive { throw mustShutDownError }
+    // Held across the resize and save, so no other process starts it midway.
+    let lock =
+      hardwareChanged
+      ? try store.acquireLock(for: id, name: config.name) : nil
+    defer { lock?.release() }
+    // Checked under the lock: a save may have finished just before it.
+    if hardwareChanged, store.hasSavedState(id: id) { throw mustShutDownError }
     if normalized.diskSizeGiB != config.diskSizeGiB {
       try DiskImage.resize(
         at: store.diskURL(for: id),

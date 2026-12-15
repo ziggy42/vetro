@@ -616,18 +616,9 @@ public enum DiskImage: Sendable {
     ok = true
   }
 
-  public static func resize(at url: URL, newSizeGiB: Int) throws {
+  /// Callers hold the machine's lock (see `VMRuntime.updateConfig`).
+  static func resize(at url: URL, newSizeGiB: Int) throws {
     let targetBytes = try validatedBytes(newSizeGiB)
-    let vmLock: VMLock? =
-      url.lastPathComponent == "disk.img"
-      ? try VMLock(
-        path: url.deletingLastPathComponent().appending(
-          path: ".lock",
-          directoryHint: .notDirectory
-        ).path
-      ) : nil
-    defer { vmLock?.release() }
-
     let fd = open(url.path, O_RDWR | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
     try POSIXIO.check(fd >= 0, "open disk image")
     defer { close(fd) }
