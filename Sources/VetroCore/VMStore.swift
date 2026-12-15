@@ -13,13 +13,11 @@ internal final class VMLock: @unchecked Sendable {
   private var fd: Int32
   private let key: String
 
-  init(path: String) throws {
+  init(path: String, name: String = "The machine") throws {
     let lockKey = Self.canonicalLockPath(path)
     let opened: Int32 = try Self.heldPaths.withLock { paths in
       guard !paths.contains(lockKey) else {
-        throw VetroError.operation(
-          "virtual machine is currently in use by another process"
-        )
+        throw VetroError.inUse(name)
       }
       let fd = open(
         path,
@@ -35,9 +33,7 @@ internal final class VMLock: @unchecked Sendable {
       fl.l_whence = Int16(SEEK_SET)
       if fcntl(fd, F_SETLK, &fl) != 0 {
         if errno == EACCES || errno == EAGAIN {
-          throw VetroError.operation(
-            "virtual machine is currently in use by another process"
-          )
+          throw VetroError.inUse(name)
         }
         try POSIXIO.check(false, "lock VM")
       }
@@ -62,32 +58,24 @@ internal final class VMLock: @unchecked Sendable {
     }
   }
 
-  /// Lock-free probe returning the PID currently holding `.lock` for
-  /// `vmDirectory`, or `nil` if unlocked.
-  static func holderPID(for vmDirectory: URL) -> pid_t? {
+  /// Lock-free probe: `true` iff any process (this one included) holds the
+  /// exclusive lock for `vmDirectory`.
+  static func isLocked(for vmDirectory: URL) -> Bool {
     let path = vmDirectory.appending(
       path: ".lock",
       directoryHint: .notDirectory
     ).path
     let lockKey = canonicalLockPath(path)
     return heldPaths.withLock { paths in
-      if paths.contains(lockKey) { return getpid() }
+      if paths.contains(lockKey) { return true }
       let fd = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
-      guard fd >= 0 else { return nil }
+      guard fd >= 0 else { return false }
       defer { Darwin.close(fd) }
       var fl = flock()
       fl.l_type = Int16(F_WRLCK)
       fl.l_whence = Int16(SEEK_SET)
-      guard fcntl(fd, F_GETLK, &fl) == 0 else { return nil }
-      guard fl.l_type != Int16(F_UNLCK), fl.l_pid > 0 else { return nil }
-      return fl.l_pid
+      return fcntl(fd, F_GETLK, &fl) == 0 && fl.l_type != Int16(F_UNLCK)
     }
-  }
-
-  /// Lock-free probe returning `true` iff any process currently holds the
-  /// exclusive lock for `vmDirectory`.
-  static func isLocked(for vmDirectory: URL) -> Bool {
-    holderPID(for: vmDirectory) != nil
   }
 
   private static func canonicalLockPath(_ path: String) -> String {
@@ -210,10 +198,11 @@ public final class VMStore: Sendable {
   /// VM, ignoring the VM with `excluding` ID when renaming.
   public func ensureUniqueName(
     _ name: String,
-    excluding id: UUID? = nil
+    excluding id: UUID? = nil,
+    among configs: [VMConfig]? = nil
   ) throws {
     let lowered = name.lowercased()
-    let existing = try loadAll()
+    let existing = try configs ?? loadAll()
     if existing.contains(where: {
       $0.id != id && $0.name.lowercased() == lowered
     }) {
@@ -237,6 +226,10 @@ public final class VMStore: Sendable {
   public func savedStateURL(for id: UUID) -> URL {
     vmFile(id, "state.vzvmsave")
   }
+  /// Where a save in progress is written; renamed into place when complete.
+  internal func savingStateURL(for id: UUID) -> URL {
+    vmFile(id, ".state.vzvmsave.tmp")
+  }
 
   /// `true` when the machine was saved to disk and resumes where it left off.
   public func hasSavedState(id: UUID) -> Bool {
@@ -245,18 +238,22 @@ public final class VMStore: Sendable {
       && (info.st_mode & S_IFMT) == S_IFREG
   }
 
-  /// Forgets a saved machine state; the next start boots from scratch.
-  public func discardSavedState(id: UUID) {
+  /// Forgets a saved machine state so the next start boots from scratch.
+  /// Takes the machine's lock, so it never races a resume.
+  public func discardSavedState(id: UUID, name: String) throws {
+    let lock = try acquireLock(for: id, name: name)
+    defer { lock.release() }
+    removeSavedState(id: id)
+  }
+
+  /// Removes the saved state (and any interrupted save) with the lock held.
+  internal func removeSavedState(id: UUID) {
     unlink(savedStateURL(for: id).path)
+    unlink(savingStateURL(for: id).path)
   }
 
   public func vmDirectoryExists(for id: UUID) -> Bool {
     FileManager.default.fileExists(atPath: vmDirectory(for: id).path)
-  }
-
-  /// Returns the PID currently holding this VM's `.lock`, or `nil` if unlocked.
-  public func holderPID(id: UUID) -> pid_t? {
-    VMLock.holderPID(for: vmDirectory(for: id))
   }
 
   /// Returns `true` if any process currently holds this VM's `.lock`.
@@ -264,8 +261,11 @@ public final class VMStore: Sendable {
     VMLock.isLocked(for: vmDirectory(for: id))
   }
 
-  internal func acquireLock(for id: UUID) throws -> VMLock {
-    try VMLock(path: lockURL(for: id).path)
+  internal func acquireLock(
+    for id: UUID,
+    name: String = "The machine"
+  ) throws -> VMLock {
+    try VMLock(path: lockURL(for: id).path, name: name)
   }
 
   /// Creates a new VM directory (0700), sparse disk image, and atomic config.
@@ -316,22 +316,31 @@ public final class VMStore: Sendable {
   /// MAC address; settings, sharing and security posture are copied as-is.
   @discardableResult
   public func clone(id sourceID: UUID, name: String? = nil) throws -> VMConfig {
-    let source = try load(id: sourceID)
-    guard !isLocked(id: sourceID), !hasSavedState(id: sourceID) else {
+    // Lock first, so the source can neither start nor change while copied.
+    let lock: VMLock
+    do {
+      lock = try acquireLock(for: sourceID)
+    } catch {
+      let source = try load(id: sourceID)
       throw VetroError.alreadyRunning(
         "Shut down \(source.name) before duplicating it."
       )
     }
-    let lock = try acquireLock(for: sourceID)
     defer { lock.release() }
+    let source = try load(id: sourceID)
+    guard !hasSavedState(id: sourceID) else {
+      throw VetroError.alreadyRunning(
+        "Shut down \(source.name) before duplicating it."
+      )
+    }
+    let others = try loadAll()
 
     var config = source
     config.id = UUID()
     config.name = try SecurityValidator.validateVMName(
-      name
-        ?? Self.uniqueName(base: source.name, existing: loadAll().map(\.name))
+      name ?? Self.uniqueName(base: source.name, existing: others.map(\.name))
     )
-    try ensureUniqueName(config.name)
+    try ensureUniqueName(config.name, among: others)
     config.createdAt = truncSec(Date())
     config.lastStartedAt = nil
     config.machineIdentifierData =
@@ -346,12 +355,11 @@ public final class VMStore: Sendable {
         from: diskURL(for: sourceID),
         to: diskURL(for: config.id)
       )
-      if FileManager.default.fileExists(atPath: nvramURL(for: sourceID).path) {
-        try Self.clonePrivateFile(
-          from: nvramURL(for: sourceID),
-          to: nvramURL(for: config.id)
-        )
-      }
+      try Self.clonePrivateFile(
+        from: nvramURL(for: sourceID),
+        to: nvramURL(for: config.id),
+        optional: true
+      )
       try save(config, alreadyValidated: true)
     } catch {
       try? FileManager.default.removeItem(at: dir)
@@ -360,8 +368,23 @@ public final class VMStore: Sendable {
     return config
   }
 
-  private static func clonePrivateFile(from src: URL, to dst: URL) throws {
-    if clonefile(src.path, dst.path, UInt32(CLONE_NOFOLLOW)) != 0 {
+  /// Clones a regular file (never a symlink) with `fclonefileat` from an
+  /// `O_NOFOLLOW` descriptor, then makes the copy 0600.
+  private static func clonePrivateFile(
+    from src: URL,
+    to dst: URL,
+    optional: Bool = false
+  ) throws {
+    let fd = open(src.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+    if fd < 0, optional, errno == ENOENT { return }
+    try POSIXIO.check(fd >= 0, "open \(src.lastPathComponent)")
+    defer { close(fd) }
+    var info = stat()
+    try POSIXIO.check(fstat(fd, &info) == 0, "stat \(src.lastPathComponent)")
+    guard (info.st_mode & S_IFMT) == S_IFREG else {
+      throw VetroError.operation("refusing non-regular file at \(src.path)")
+    }
+    if fclonefileat(fd, AT_FDCWD, dst.path, 0) != 0 {
       let code = errno
       if code == ENOTSUP || code == EXDEV {
         throw VetroError.operation(
@@ -370,7 +393,11 @@ public final class VMStore: Sendable {
       }
       try POSIXIO.check(false, "clone \(src.lastPathComponent)", code: code)
     }
-    try POSIXIO.check(chmod(dst.path, S_IRUSR | S_IWUSR) == 0, "chmod 0600")
+    try POSIXIO.check(
+      fchmodat(AT_FDCWD, dst.path, S_IRUSR | S_IWUSR, AT_SYMLINK_NOFOLLOW)
+        == 0,
+      "chmod 0600"
+    )
   }
 
   /// Atomically writes a VM configuration with 0600 permissions.

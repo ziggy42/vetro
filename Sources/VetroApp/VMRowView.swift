@@ -21,7 +21,7 @@ struct VMQuickActionsMenuContent: View {
       Button("Resume", systemImage: "play.fill") { onAction(vm, .resume) }
     }
 
-    if vm.state.isActive || vm.state == .saved {
+    if vm.isBusy {
       Button("Force Stop", systemImage: "stop.circle") {
         onAction(vm, .forceStop)
       }
@@ -235,11 +235,10 @@ struct VMRowView: View {
   }
 
   private var primaryActionLabel: String {
+    if vm.state.isTransitioning { return vm.state.displayName }
     switch vm.state {
     case .running: return "Open"
     case .paused, .saved: return "Resume"
-    case .starting: return "Starting…"
-    case .stopping: return "Stopping…"
     default: return "Start"
     }
   }

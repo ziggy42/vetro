@@ -204,9 +204,13 @@ final class WorkspaceCoordinator {
     }
   }
 
+  /// Like Finder's Duplicate, selects the copy so ⌘, renames it and
+  /// Return starts it.
   func duplicateVM(_ vm: VMRuntime) {
     guard vm.canDuplicate else { return }
-    do { try manager.duplicateVM(id: vm.id) } catch {
+    do {
+      selectedVMID = try manager.duplicateVM(id: vm.id).id
+    } catch {
       presentError(error.localizedDescription)
     }
   }
@@ -231,6 +235,8 @@ final class VetroAppDelegate: NSObject, NSApplicationDelegate {
   let manager = VMManager()
   lazy var coordinator = WorkspaceCoordinator(manager: manager)
   private var ipcServer: IPCServer?
+  /// Set while a quit is in progress, so a second ⌘Q is ignored.
+  private var isTerminating = false
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     NSApp.setActivationPolicy(.regular)
@@ -360,26 +366,32 @@ final class VetroAppDelegate: NSObject, NSApplicationDelegate {
 
   /// Quitting saves running and paused machines to disk, so they show as
   /// Paused and resume where they left off next time. Only machines that
-  /// cannot be saved need a decision.
+  /// cannot be saved need a decision, asked before anything is touched so
+  /// Cancel changes nothing.
   func applicationShouldTerminate(
     _ sender: NSApplication
   ) -> NSApplication.TerminateReply {
+    guard !isTerminating else { return .terminateLater }
     guard manager.vms.contains(where: { $0.state.isActive }) else {
       ipcServer?.stop()
       ipcServer = nil
       return .terminateNow
     }
+    isTerminating = true
     Task { @MainActor in
-      let unsaved = await manager.saveAllForQuit()
-      if !unsaved.isEmpty {
-        guard confirmShutDown(unsaved) else {
-          NSApp.reply(toApplicationShouldTerminate: false)
-          return
-        }
-        await manager.stopAllRunning()
+      await manager.settleTransitions()
+      let unsaveable = manager.unsaveableVMs
+      guard unsaveable.isEmpty || confirmShutDown(unsaveable) else {
+        isTerminating = false
+        NSApp.reply(toApplicationShouldTerminate: false)
+        return
       }
+      // No more requests from the CLI while machines are put away.
       ipcServer?.stop()
       ipcServer = nil
+      if !(await manager.saveAllForQuit()).isEmpty {
+        await manager.stopAllRunning()
+      }
       NSApp.reply(toApplicationShouldTerminate: true)
     }
     return .terminateLater
@@ -389,13 +401,17 @@ final class VetroAppDelegate: NSObject, NSApplicationDelegate {
     NSApp.activate()
     let alert = NSAlert()
     alert.alertStyle = .warning
-    alert.messageText =
-      vms.count == 1
-      ? "\(vms[0].config.name) Can’t Be Paused"
-      : "\(vms.count) Machines Can’t Be Paused"
-    alert.informativeText =
-      "Quitting Vetro will shut them down. Save your work inside the "
-      + "machine before quitting."
+    if vms.count == 1 {
+      alert.messageText = "\(vms[0].config.name) Can’t Be Paused"
+      alert.informativeText =
+        "Quitting Vetro will shut it down. Save your work inside the "
+        + "machine before quitting."
+    } else {
+      alert.messageText = "\(vms.count) Machines Can’t Be Paused"
+      alert.informativeText =
+        "Quitting Vetro will shut them down. Save your work inside the "
+        + "machines before quitting."
+    }
     alert.addButton(withTitle: "Shut Down & Quit")
     alert.addButton(withTitle: "Cancel")
     return alert.runModal() == .alertFirstButtonReturn

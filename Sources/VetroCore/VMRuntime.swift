@@ -22,11 +22,13 @@ public final class VMRuntime: NSObject, Identifiable {
   @ObservationIgnored private var shutdownHintTask: Task<Void, Never>?
   @ObservationIgnored private var vmLock: VMLock?
   @ObservationIgnored private var ipRefreshTask: Task<Void, Never>?
+  /// Set by `forceStop()` while `save()` runs: the save must not stick.
+  @ObservationIgnored private var saveCancelled = false
   @ObservationIgnored private var inactiveWaiters:
     [UUID: CheckedContinuation<Void, Never>] = [:]
 
   /// `true` unless the machine is fully off (stopped or failed).
-  public var isBusy: Bool { state.isActive || state == .saved }
+  public var isBusy: Bool { state.isBusy }
 
   public var attachedISOName: String? {
     config.isoPath.map { URL(fileURLWithPath: $0).lastPathComponent }
@@ -108,15 +110,10 @@ public final class VMRuntime: NSObject, Identifiable {
         "cannot start VM while in \(state.displayName) state"
       )
     }
+    let acquired = try store.acquireLock(for: id, name: config.name)
+    // Decided under the lock, so nothing can discard the file in between.
     let restoring = store.hasSavedState(id: id)
-
-    let acquired: VMLock
-    do {
-      acquired = try store.acquireLock(for: id)
-    } catch {
-      guard store.isLocked(id: id) else { throw error }
-      throw VetroError.operation("\(config.name) is in use by another process")
-    }
+    unlink(store.savingStateURL(for: id).path)
 
     lastError = nil
     ipAddress = nil
@@ -165,7 +162,13 @@ public final class VMRuntime: NSObject, Identifiable {
       if stillOwnsAttempt {
         console?.close()
         lock.release()
-        teardown(state: .error, error: error.localizedDescription)
+        // Failing before the saved memory was used leaves it valid, so the
+        // machine stays Paused and can be resumed (or force-stopped).
+        let stillSaved = restoring && store.hasSavedState(id: id)
+        teardown(
+          state: stillSaved ? .saved : .error,
+          error: error.localizedDescription
+        )
       } else {
         if serialConsole !== console { console?.close() }
         if vmLock !== lock { lock.release() }
@@ -224,10 +227,11 @@ public final class VMRuntime: NSObject, Identifiable {
   public func forceStop() async throws {
     clearShutdownRequested()
     if state == .saved {
-      store.discardSavedState(id: id)
+      try store.discardSavedState(id: id, name: config.name)
       state = .stopped
       return
     }
+    if state == .pausing { saveCancelled = true }
     if state == .stopping {
       await waitUntilInactive()
       return
@@ -268,6 +272,12 @@ public final class VMRuntime: NSObject, Identifiable {
 
   /// Ejects the attached installer ISO (live via USB controller if running).
   public func ejectISO() async throws {
+    // Restoring needs the exact devices it was saved with.
+    guard state != .saved, !store.hasSavedState(id: id) else {
+      throw VetroError.operation(
+        "Resume \(config.name) before ejecting its installer image"
+      )
+    }
     if let vm = virtualMachine, isGuestUp {
       for controller in vm.usbControllers {
         for device in controller.usbDevices
@@ -322,11 +332,7 @@ public final class VMRuntime: NSObject, Identifiable {
           "stop the VM before changing hardware or security settings"
         )
       }
-      if store.isLocked(id: id) {
-        throw VetroError.operation(
-          "\(config.name) is in use by another process"
-        )
-      }
+      if store.isLocked(id: id) { throw VetroError.inUse(config.name) }
     }
     if normalized.diskSizeGiB != config.diskSizeGiB {
       try DiskImage.resize(
@@ -394,14 +400,20 @@ public final class VMRuntime: NSObject, Identifiable {
     }
 
     state = .pausing
+    saveCancelled = false
     let target = store.savedStateURL(for: id)
-    let temp = target.deletingLastPathComponent().appending(
-      path: ".state-\(UUID().uuidString).vzvmsave",
-      directoryHint: .notDirectory
-    )
+    let temp = store.savingStateURL(for: id)
+    unlink(temp.path)
     do {
       try await vm.saveMachineStateTo(url: temp)
-      try POSIXIO.check(chmod(temp.path, S_IRUSR | S_IWUSR) == 0, "chmod")
+      guard !saveCancelled, self.virtualMachine === vm else {
+        throw VetroError.operation("\(config.name) was stopped while saving")
+      }
+      try POSIXIO.check(
+        fchmodat(AT_FDCWD, temp.path, S_IRUSR | S_IWUSR, AT_SYMLINK_NOFOLLOW)
+          == 0,
+        "chmod saved state"
+      )
       try POSIXIO.check(rename(temp.path, target.path) == 0, "rename")
     } catch {
       unlink(temp.path)
@@ -409,6 +421,12 @@ public final class VMRuntime: NSObject, Identifiable {
       throw error
     }
     try? await vm.stop()
+    if saveCancelled {
+      // Force-stopped mid-save: honor it and forget the memory.
+      store.removeSavedState(id: id)
+      if self.virtualMachine === vm { teardown(state: .stopped, error: nil) }
+      return
+    }
     if self.virtualMachine === vm || virtualMachine == nil {
       teardown(state: .saved, error: nil)
     }
@@ -468,14 +486,14 @@ public final class VMRuntime: NSObject, Identifiable {
     do {
       try await vm.restoreMachineStateFrom(url: store.savedStateURL(for: id))
     } catch {
-      store.discardSavedState(id: id)
+      store.removeSavedState(id: id)
       throw VetroError.operation(
         "\(config.name) couldn't continue where it left off, so it was "
           + "turned off. Start it again to boot from scratch. "
           + "(\(error.localizedDescription))"
       )
     }
-    store.discardSavedState(id: id)
+    store.removeSavedState(id: id)
     try await vm.resume()
   }
 
@@ -662,12 +680,31 @@ public final class VMManager {
     vms.first { $0.id == id }
   }
 
-  /// Saves every live machine to disk so it resumes after Vetro reopens.
-  /// Returns the machines that are still live because saving failed.
-  public func saveAllForQuit() async -> [VMRuntime] {
-    for runtime in vms where runtime.isGuestUp {
-      try? await runtime.save()
+  /// Live machines that quitting cannot save (their devices don't allow it,
+  /// or they are still starting).
+  public var unsaveableVMs: [VMRuntime] {
+    vms.filter { $0.state.isActive && !($0.isGuestUp && $0.canSaveState) }
+  }
+
+  /// Waits, at most `timeout`, for machines to finish starting, pausing,
+  /// resuming or stopping, so quitting sees settled states.
+  public func settleTransitions(timeout: Duration = .seconds(15)) async {
+    let deadline = ContinuousClock.now + timeout
+    while vms.contains(where: { $0.state.isTransitioning }),
+      ContinuousClock.now < deadline
+    {
+      try? await Task.sleep(for: .milliseconds(100))
     }
+  }
+
+  /// Saves every saveable live machine to disk, all at once, so they resume
+  /// after Vetro reopens. Returns the machines that are still live.
+  public func saveAllForQuit() async -> [VMRuntime] {
+    // Each save awaits its own disk write, so they overlap on the main actor.
+    let saves = vms.filter { $0.isGuestUp && $0.canSaveState }.map { runtime in
+      Task { try? await runtime.save() }
+    }
+    for save in saves { await save.value }
     return vms.filter { $0.state.isActive }
   }
 

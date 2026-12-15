@@ -185,6 +185,7 @@ struct VMConsoleView: View {
         lastDisplayMetrics = nil
         if (newState == .error && oldState != .error)
           || (newState == .stopped && wasActiveInConsole && !isRestarting)
+          || (newState == .saved && wasActiveInConsole)
         {
           onCloseConsole()
         }

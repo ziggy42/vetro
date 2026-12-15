@@ -195,6 +195,10 @@ public enum VMState: String, Codable, Sendable, Hashable {
   /// `true` while a live machine instance exists (holding the VM lock).
   public var isActive: Bool { ![.stopped, .saved, .error].contains(self) }
   /// Paused in memory or saved to disk: either way Resume continues it.
+  /// Holds the machine's disk: live, or saved to resume later. Hardware
+  /// settings and duplicating wait until it is shut down.
+  public var isBusy: Bool { isActive || self == .saved }
+
   public var isPaused: Bool { self == .paused || self == .saved }
   public var isTransitioning: Bool {
     [.starting, .pausing, .resuming, .stopping].contains(self)
@@ -216,6 +220,11 @@ public enum VMState: String, Codable, Sendable, Hashable {
 
 /// Typed errors surfaced by VetroCore operations.
 public enum VetroError: LocalizedError, Sendable, Equatable {
+  /// Another process holds the machine's lock.
+  public static func inUse(_ name: String) -> VetroError {
+    .operation("\(name) is in use by another process")
+  }
+
   case validation(String)
   case unsupportedArchitecture(String)
   case ambiguousVMName(String)

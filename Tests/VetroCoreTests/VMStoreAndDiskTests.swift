@@ -161,6 +161,33 @@ struct VMStoreAndDiskTests {
     }
   }
 
+  @Test func cloneRefusesSymlinkedDisk() throws {
+    let (tempDir, store) = makeTempStore()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    var input = VMConfig.makeDefault(name: "Linked")
+    input.diskSizeGiB = 10
+    let source = try store.create(input)
+    let target = tempDir.appendingPathComponent("elsewhere.img")
+    try Data("secret".utf8).write(to: target)
+    try FileManager.default.setAttributes(
+      [.posixPermissions: 0o644],
+      ofItemAtPath: target.path
+    )
+    let disk = store.diskURL(for: source.id)
+    try FileManager.default.removeItem(at: disk)
+    try FileManager.default.createSymbolicLink(
+      at: disk,
+      withDestinationURL: target
+    )
+
+    #expect(throws: VetroError.self) { try store.clone(id: source.id) }
+    let mode = try FileManager.default.attributesOfItem(atPath: target.path)[
+      .posixPermissions]
+    #expect((mode as? NSNumber)?.intValue == 0o644)
+    #expect(try store.loadAll().count == 1)
+  }
+
   @Test func cloneRefusesRunningSource() throws {
     let (tempDir, store) = makeTempStore()
     defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -171,9 +198,9 @@ struct VMStoreAndDiskTests {
     let lock = try store.acquireLock(for: source.id)
     defer { lock.release() }
 
-    #expect(throws: VetroError.self) {
-      try store.clone(id: source.id)
-    }
+    #expect(
+      throws: VetroError.alreadyRunning("Shut down Busy before duplicating it.")
+    ) { try store.clone(id: source.id) }
     #expect(try store.loadAll().count == 1)
   }
 
@@ -219,6 +246,43 @@ struct VMStoreAndDiskTests {
     #expect(runtime.canDuplicate)
   }
 
+  @Test @MainActor func failedResumeKeepsTheSavedMachinePaused() async throws {
+    let (tempDir, store) = makeTempStore()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    try store.ensureDirectories()
+    let iso = tempDir.appendingPathComponent("installer.iso")
+    try Data(count: 4096).write(to: iso)
+    var input = VMConfig.makeDefault(name: "Gone")
+    input.diskSizeGiB = 10
+    input.isoPath = iso.path
+    let config = try store.create(input)
+    try Data("memory".utf8).write(to: store.savedStateURL(for: config.id))
+    let runtime = VMRuntime(config: config, store: store)
+
+    // Ejecting would change the devices the memory was saved with.
+    await #expect(throws: VetroError.self) { try await runtime.ejectISO() }
+    #expect(runtime.config.isoPath == iso.path)
+
+    // A failure before the memory is used keeps it, so it can still be
+    // resumed once the image is back, or force-stopped.
+    try FileManager.default.removeItem(at: iso)
+    await #expect(throws: VetroError.self) { try await runtime.start() }
+    #expect(runtime.state == .saved)
+    #expect(runtime.lastError != nil)
+    #expect(store.hasSavedState(id: config.id))
+    #expect(!store.isLocked(id: config.id))
+
+    // Discarding takes the lock, so it cannot race a resume.
+    let lock = try store.acquireLock(for: config.id)
+    #expect(throws: VetroError.inUse("Gone")) {
+      try store.discardSavedState(id: config.id, name: "Gone")
+    }
+    lock.release()
+    try store.discardSavedState(id: config.id, name: "Gone")
+    #expect(!store.hasSavedState(id: config.id))
+  }
+
   @Test @MainActor func reloadPicksUpSavedStateChanges() throws {
     let (tempDir, store) = makeTempStore()
     defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -233,7 +297,7 @@ struct VMStoreAndDiskTests {
     try Data("memory".utf8).write(to: store.savedStateURL(for: config.id))
     manager.reload()
     #expect(runtime.state == .saved)
-    store.discardSavedState(id: config.id)
+    try store.discardSavedState(id: config.id, name: config.name)
     manager.reload()
     #expect(runtime.state == .stopped)
   }
@@ -362,7 +426,7 @@ struct VMStoreAndDiskTests {
 
   @Test
   @MainActor
-  func vmLockEnforcesExclusivityAndReportsHolderPID() async throws {
+  func vmLockEnforcesExclusivityAcrossProcesses() async throws {
     let (tempDir, store) = makeTempStore()
     defer { try? FileManager.default.removeItem(at: tempDir) }
 
@@ -373,7 +437,6 @@ struct VMStoreAndDiskTests {
     let manager = VMManager(store: store)
     let runtime = try #require(manager.vm(for: created.id))
     #expect(!store.isLocked(id: created.id))
-    #expect(store.holderPID(id: created.id) == nil)
     #expect(!runtime.isBusy)
 
     let lock = try store.acquireLock(for: created.id)
@@ -386,11 +449,10 @@ struct VMStoreAndDiskTests {
     )
     #expect((attrs[.posixPermissions] as? NSNumber)?.intValue == 0o600)
     #expect(store.isLocked(id: created.id))
-    #expect(store.holderPID(id: created.id) == getpid())
     // Starting, hardware edits, second acquire, delete, and disk resize all
     // fail while locked.
     await #expect(
-      throws: VetroError.operation("Locked Box is in use by another process")
+      throws: VetroError.inUse("Locked Box")
     ) { try await runtime.start() }
     #expect(runtime.state == .stopped)
     var modified = runtime.config
@@ -415,7 +477,6 @@ struct VMStoreAndDiskTests {
     // resize, and delete.
     lock.release()
     #expect(!store.isLocked(id: created.id))
-    #expect(store.holderPID(id: created.id) == nil)
     #expect(!runtime.isBusy)
 
     // Cross-process fcntl(F_SETLK) lock must report the child's exact PID.
@@ -443,14 +504,13 @@ struct VMStoreAndDiskTests {
     let readyByte = readyPipe.fileHandleForReading.readData(ofLength: 1)
     #expect(readyByte == Data("R".utf8))
     #expect(store.isLocked(id: created.id))
-    #expect(store.holderPID(id: created.id) == proc.processIdentifier)
     #expect(throws: VetroError.self) {
       _ = try store.acquireLock(for: created.id)
     }
     proc.terminate()
     proc.waitUntilExit()
 
-    #expect(store.holderPID(id: created.id) == nil)
+    #expect(!store.isLocked(id: created.id))
     try DiskImage.resize(at: store.diskURL(for: created.id), newSizeGiB: 12)
     try store.delete(id: created.id)
   }
