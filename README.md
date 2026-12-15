@@ -65,7 +65,7 @@ Global options:
   -V, --version                      Show Vetro version
   -h, --help                         Show this help message
 
-Docs: https://github.com/ziggy42/vetro/blob/v0.0.1/docs/README.md
+Docs: https://github.com/ziggy42/vetro/blob/v0.0.2/docs/README.md
 ```
 
 ## Docs
