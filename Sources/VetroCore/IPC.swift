@@ -161,19 +161,16 @@ public struct IPCClient: Sendable {
     return try exchange(request, fd: fd, timeoutSeconds: timeout).response
   }
 
+  /// Returns `nil` when Vetro.app is not running.
   public func openConsole(
     identifier: String
-  ) throws -> (fd: Int32, vm: VMInfo, initialOutput: Data) {
+  ) throws -> (fd: Int32, vm: VMInfo, initialOutput: Data)? {
     guard
       let fd = try IPCSocketIO.connectIfListening(
         path: socketURL.path,
         timeoutSeconds: ioTimeoutSeconds
       )
-    else {
-      throw VetroError.operation(
-        "\(identifier) is not running; start it with 'vetro start \(identifier)'"
-      )
-    }
+    else { return nil }
     do {
       let (resp, rem) = try exchange(
         IPCRequest(command: .attachConsole, identifier: identifier),

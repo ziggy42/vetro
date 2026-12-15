@@ -35,7 +35,7 @@ struct VetroCLI {
   // MARK: - Command Dispatch
 
   @MainActor
-  private static func execute(
+  static func execute(
     _ invocation: CLIInvocation,
     store: VMStore,
     client: IPCClient
@@ -167,7 +167,7 @@ struct VetroCLI {
         .pause,
         id: id,
         verb: "Paused",
-        hint: "\(id) is not running",
+        orElse: try notRunning(id, in: store),
         via: client,
         json: json
       )
@@ -223,7 +223,7 @@ struct VetroCLI {
       )
 
     case .shell(let id):
-      try runShell(identifier: id, client: client)
+      try runShell(identifier: id, store: store, client: client)
     }
   }
 
@@ -352,10 +352,15 @@ struct VetroCLI {
     }
   }
 
-  private static func runShell(identifier: String, client: IPCClient) throws {
-    let (sockFD, vm, initialOutput) = try client.openConsole(
-      identifier: identifier
-    )
+  private static func runShell(
+    identifier: String,
+    store: VMStore,
+    client: IPCClient
+  ) throws {
+    guard let console = try client.openConsole(identifier: identifier) else {
+      throw try notRunning(identifier, in: store)
+    }
+    let (sockFD, vm, initialOutput) = console
     defer { Darwin.close(sockFD) }
 
     print(
@@ -526,8 +531,10 @@ struct VetroCLI {
       command,
       id: cfg.id.uuidString,
       verb: verb,
-      hint: "Vetro.app is not responding. Retry "
-        + "'vetro \(command.rawValue) \(cfg.name)'.",
+      orElse: .operation(
+        "Vetro.app is not responding. Retry "
+          + "'vetro \(command.rawValue) \(cfg.name)'."
+      ),
       via: client,
       json: json
     )
@@ -630,7 +637,7 @@ struct VetroCLI {
     _ cmd: IPCCommand,
     id: String,
     verb: String,
-    hint: String,
+    orElse unreachable: @autoclosure () throws -> VetroError,
     via client: IPCClient,
     json: Bool
   ) throws {
@@ -639,8 +646,18 @@ struct VetroCLI {
         IPCRequest(command: cmd, identifier: id),
         via: client
       )
-    else { throw VetroError.operation(hint) }
+    else { throw try unreachable() }
     emit(resp, text: resp.message ?? "\(verb) \(id)", json: json)
+  }
+
+  /// With Vetro closed nothing runs; resolving still catches a typo and
+  /// names the machine.
+  private static func notRunning(
+    _ id: String,
+    in store: VMStore
+  ) throws -> VetroError {
+    let cfg = try VMStore.resolveConfig(identifier: id, in: try store.loadAll())
+    return .operation("\(cfg.name) is not running")
   }
 
   private static func confirmDelete(_ id: String, json: Bool) throws -> Bool {

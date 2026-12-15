@@ -224,7 +224,9 @@ struct VMStoreAndDiskTests {
     defer { lock.release() }
 
     #expect(
-      throws: VetroError.operation("Shut down Busy before duplicating it.")
+      throws: VetroError.operation(
+        "Shut down or force stop Busy before duplicating it."
+      )
     ) { try store.clone(id: source.id) }
     #expect(try store.loadAll().count == 1)
   }
@@ -315,7 +317,11 @@ struct VMStoreAndDiskTests {
     try FileManager.default.removeItem(at: iso)
     await #expect(throws: VetroError.self) { try await runtime.start() }
     #expect(runtime.state == .saved)
-    #expect(runtime.lastError?.contains("--eject-iso") == true)
+    #expect(
+      runtime.lastError?.hasSuffix(
+        "Put it back to resume Gone, or force stop it to start over."
+      ) == true
+    )
     #expect(store.hasSavedState(id: config.id))
     #expect(!store.isLocked(id: config.id))
 
