@@ -158,20 +158,14 @@ public enum VZConfigBuilder: Sendable {
 
   /// A paused machine must come back with the devices it was saved with,
   /// so a missing file can only be put back, or the session given up.
-  private static func missing(
-    _ what: String,
-    at path: String,
-    fix: String,
-    for config: VMConfig,
-    store: VMStore
-  ) -> VetroError {
-    .validation(
-      "\(what) not found at '\(path)'. "
-        + (store.hasSavedState(id: config.id)
-          ? "Put it back to resume \(config.name), or force stop it to "
-            + "start over."
-          : fix)
-    )
+  private static func advice(
+    _ fix: String,
+    _ config: VMConfig,
+    _ store: VMStore
+  ) -> String {
+    store.hasSavedState(id: config.id)
+      ? "Put it back to resume \(config.name), or force stop it to start over."
+      : fix
   }
 
   private static func buildUSBControllers(
@@ -181,13 +175,14 @@ public enum VZConfigBuilder: Sendable {
     let controller = VZXHCIControllerConfiguration()
     if let isoPath = config.isoPath {
       guard FileManager.default.fileExists(atPath: isoPath) else {
-        throw missing(
-          "Installer image",
-          at: isoPath,
-          fix: "Reconnect the drive, choose another image, or eject it in "
-            + "Settings (or run 'vetro set \(config.name) --eject-iso').",
-          for: config,
-          store: store
+        throw VetroError.validation(
+          "Installer image not found at '\(isoPath)'. "
+            + advice(
+              "Reconnect the drive, choose another image, or eject it in "
+                + "Settings (or run 'vetro set \(config.name) --eject-iso').",
+              config,
+              store
+            )
         )
       }
       let isoURL = try SecurityValidator.validateISOPath(isoPath)
@@ -238,12 +233,13 @@ public enum VZConfigBuilder: Sendable {
     for folder in config.security.sharedFolders {
       let tag = try SecurityValidator.validateMountTag(folder.mountTag)
       guard FileManager.default.fileExists(atPath: folder.hostPath) else {
-        throw missing(
-          "Shared folder",
-          at: folder.hostPath,
-          fix: "Reconnect the drive or remove it in Settings.",
-          for: config,
-          store: store
+        throw VetroError.validation(
+          "Shared folder not found at '\(folder.hostPath)'. "
+            + advice(
+              "Reconnect the drive or remove it in Settings.",
+              config,
+              store
+            )
         )
       }
       let url = try SecurityValidator.validateSharedFolderPath(folder.hostPath)
