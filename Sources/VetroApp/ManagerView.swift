@@ -166,7 +166,6 @@ struct ManagerView: View {
     .onChange(of: isModalPresented, initial: true) { _, presented in
       if !presented {
         isKeyboardFocused = true
-        manager.refreshExternalStates()
       }
     }
     .onReceive(
@@ -175,7 +174,6 @@ struct ManagerView: View {
       )
     ) { _ in
       if !isModalPresented { isKeyboardFocused = true }
-      manager.refreshExternalStates()
     }
     .onChange(of: manager.vms.isEmpty) { _, isEmpty in
       if !isEmpty && !isModalPresented { isKeyboardFocused = true }
@@ -307,7 +305,7 @@ struct ManagerView: View {
     } else {
       target = nil
     }
-    guard let target, !target.isLockedExternally else { return .ignored }
+    guard let target else { return .ignored }
     onAction(target, .open)
     return .handled
   }
@@ -322,8 +320,7 @@ struct ManagerView: View {
     guard !isModalPresented,
       press.modifiers == .command,
       let id = selectedVMID,
-      let target = manager.vm(for: id),
-      !target.isLockedExternally
+      let target = manager.vm(for: id)
     else {
       return .ignored
     }

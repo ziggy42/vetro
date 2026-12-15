@@ -43,7 +43,6 @@ struct VMQuickActionsMenuContent: View {
     Button("Delete…", systemImage: "trash", role: .destructive) {
       onAction(vm, .delete)
     }
-    .disabled(vm.isLockedExternally)
   }
 }
 
@@ -58,11 +57,8 @@ struct VMRowView: View {
   @State private var isHovered = false
 
   private var isDark: Bool { colorScheme == .dark }
-  private var isLockedExternally: Bool {
-    vm.isLockedExternally && !vm.state.isActive
-  }
-  private var isRunning: Bool { vm.state == .running || isLockedExternally }
-  private var isActive: Bool { vm.state.isActive || isLockedExternally }
+  private var isRunning: Bool { vm.state == .running }
+  private var isActive: Bool { vm.state.isActive }
 
   var body: some View {
     let pillShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -77,7 +73,7 @@ struct VMRowView: View {
           .truncationMode(.tail)
 
         HStack(spacing: 5.5) {
-          StatusDot(state: vm.state, isLockedExternally: isLockedExternally)
+          StatusDot(state: vm.state)
           Text(statusLineText)
             .font(.system(size: 11.5))
             .foregroundStyle(.secondary)
@@ -120,11 +116,7 @@ struct VMRowView: View {
     .contentShape(pillShape)
     .accessibilityElement(children: .contain)
     .onHover { isHovered = $0 }
-    .onTapGesture(count: 2) {
-      if !isLockedExternally {
-        onAction(vm, .open)
-      }
-    }
+    .onTapGesture(count: 2) { onAction(vm, .open) }
     .task(id: vm.state) {
       if vm.state.isActive {
         await vm.refreshIPAddress()
@@ -197,53 +189,43 @@ struct VMRowView: View {
       )
   }
 
-  /// Fixed 74×26 pt trailing capsule CTA: quiet disabled tonal pill when run
-  /// externally via CLI, tinted-to-solid blue when stopped, solid blue active.
+  /// Fixed 74×26 pt trailing capsule CTA: tinted-to-solid blue when
+  /// stopped, solid blue while active.
   @ViewBuilder
   private var primaryActionButton: some View {
-    if isLockedExternally {
-      Text("In CLI")
-        .font(.system(size: 11.5, weight: .medium))
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 12)
-        .frame(minWidth: 74, minHeight: 26)
-        .background(Color.primary.opacity(0.06), in: Capsule())
-    } else {
-      let isProminent = isActive || isHovered
-      let fillColor =
-        isProminent
-        ? Color.accentColor
-        : Color.accentColor.opacity(isDark ? 0.18 : 0.13)
-      let labelColor: Color = isProminent ? .white : Color.accentColor
+    let isProminent = isActive || isHovered
+    let fillColor =
+      isProminent
+      ? Color.accentColor
+      : Color.accentColor.opacity(isDark ? 0.18 : 0.13)
+    let labelColor: Color = isProminent ? .white : Color.accentColor
 
-      Button {
-        onAction(vm, .open)
-      } label: {
-        HStack(spacing: 4) {
-          if !isRunning && !vm.state.isTransitioning {
-            Image(systemName: "play.fill")
-              .font(.system(size: 9.5, weight: .semibold))
-          }
-          Text(primaryActionLabel)
-            .font(.system(size: 12, weight: .semibold))
+    Button {
+      onAction(vm, .open)
+    } label: {
+      HStack(spacing: 4) {
+        if !isRunning && !vm.state.isTransitioning {
+          Image(systemName: "play.fill")
+            .font(.system(size: 9.5, weight: .semibold))
         }
-        .foregroundStyle(labelColor)
-        .padding(.horizontal, 12)
-        .frame(minWidth: 74, minHeight: 26)
-        .background(fillColor, in: Capsule())
-        .contentShape(Capsule())
+        Text(primaryActionLabel)
+          .font(.system(size: 12, weight: .semibold))
       }
-      .buttonStyle(.plain)
-      .disabled(vm.state.isTransitioning)
-      .opacity(vm.state.isTransitioning ? 0.65 : 1.0)
-      .animation(.easeOut(duration: 0.12), value: isProminent)
+      .foregroundStyle(labelColor)
+      .padding(.horizontal, 12)
+      .frame(minWidth: 74, minHeight: 26)
+      .background(fillColor, in: Capsule())
+      .contentShape(Capsule())
     }
+    .buttonStyle(.plain)
+    .disabled(vm.state.isTransitioning)
+    .opacity(vm.state.isTransitioning ? 0.65 : 1.0)
+    .animation(.easeOut(duration: 0.12), value: isProminent)
   }
 
   /// Displays human status plus only opted-in host-sharing badges.
   private var statusLineText: String {
-    let status = isLockedExternally ? "Running in CLI" : vm.state.displayName
-    return ([status] + vm.config.security.hostSharingLabels)
+    ([vm.state.displayName] + vm.config.security.hostSharingLabels)
       .joined(separator: " · ")
   }
 

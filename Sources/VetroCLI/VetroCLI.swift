@@ -1,6 +1,5 @@
 import Darwin
 import Foundation
-import MachO
 import Synchronization
 import VetroCore
 
@@ -11,7 +10,7 @@ struct VetroCLI {
     "Vetro.app is not running (no active GUI machine session found)."
 
   @MainActor
-  static func main() async {
+  static func main() {
     signal(SIGPIPE, SIG_IGN)
     let rawArgs = Array(CommandLine.arguments.dropFirst())
     let wantsJSON = rawArgs.contains("--json")
@@ -27,7 +26,7 @@ struct VetroCLI {
     let store = VMStore()
     let client = IPCClient(socketURL: store.socketURL)
     do {
-      try await execute(invocation, store: store, client: client)
+      try execute(invocation, store: store, client: client)
       Darwin.exit(0)
     } catch {
       emitError(error.localizedDescription, json: invocation.json)
@@ -42,7 +41,7 @@ struct VetroCLI {
     _ invocation: CLIInvocation,
     store: VMStore,
     client: IPCClient
-  ) async throws {
+  ) throws {
     let json = invocation.json
 
     switch invocation.command {
@@ -116,7 +115,6 @@ struct VetroCLI {
           via: client
         ),
         let running = infoResp.vm,
-        !running.runningExternally,
         [.running, .paused].contains(running.state)
       {
         guard
@@ -134,7 +132,6 @@ struct VetroCLI {
         let runtime = VMRuntime(config: cfg, store: store)
         try runtime.updateConfig(try params.apply(to: cfg))
         notifyAppRefresh(via: client)
-        runtime.refreshExternalLockState()
         vm = runtime.makeInfo()
       }
       emit(
@@ -181,13 +178,6 @@ struct VetroCLI {
         json: json
       )
 
-    case .run(let id):
-      try await runStandalone(
-        identifier: id,
-        store: store,
-        client: client,
-        json: json
-      )
     case .shell(let id):
       try runShell(identifier: id, client: client)
     }
@@ -345,140 +335,6 @@ struct VetroCLI {
     print(detached ? "\nDetached." : "\nConnection closed.")
   }
 
-  // MARK: - Standalone Headless Runner
-
-  @MainActor
-  private static var activeConsoleFD: Int32 = -1
-
-  @MainActor
-  private static func runStandalone(
-    identifier: String,
-    store: VMStore,
-    client: IPCClient,
-    json: Bool
-  ) async throws {
-    if let resp = try? client.sendIfRunning(
-      IPCRequest(command: .info, identifier: identifier)
-    ),
-      resp.ok, let vm = resp.vm, vm.state.isActive
-    {
-      throw VetroError.operation(
-        "'\(vm.name)' is already \(vm.state.rawValue) in Vetro.app; "
-          + "stop it there first"
-      )
-    }
-
-    let config = try VMStore.resolveConfig(
-      identifier: identifier,
-      in: try store.loadAll()
-    )
-    let runtime = VMRuntime(config: config, store: store)
-
-    var stopRequested = false
-    var forceStopRequested = false
-    // First request shuts down gracefully (forcing after 15s); a second
-    // request, or a forced one (SIGUSR1 from `vetro stop --force`), powers
-    // off immediately.
-    let requestShutdown: @MainActor (_ force: Bool) -> Void = { force in
-      restoreTerminal()
-      if activeConsoleFD >= 0 {
-        _ = Darwin.shutdown(activeConsoleFD, SHUT_RDWR)
-      }
-      if force || stopRequested {
-        stopRequested = true
-        forceStopRequested = true
-        if !json { fputs("\nForcing power off...\n", stderr) }
-        Task { @MainActor in try? await runtime.forceStop() }
-        return
-      }
-      stopRequested = true
-      if !json {
-        fputs("\nShutting down gracefully (Ctrl-C again to force)...\n", stderr)
-      }
-      try? runtime.requestStop()
-      Task { @MainActor in
-        try? await Task.sleep(for: .seconds(15))
-        if runtime.state.isActive { try? await runtime.forceStop() }
-      }
-    }
-
-    let sources = handleSignals(
-      [SIGINT, SIGTERM, SIGHUP, SIGUSR1],
-      on: .main
-    ) { sig in
-      MainActor.assumeIsolated { requestShutdown(sig == SIGUSR1) }
-    }
-    defer { for src in sources { src.cancel() } }
-
-    try await runtime.start(headless: true)
-    Task.detached(priority: .utility) {
-      notifyAppRefresh(via: client)
-    }
-    defer { notifyAppRefresh(via: client) }
-
-    if forceStopRequested {
-      if runtime.state.isActive { try? await runtime.forceStop() }
-    } else if stopRequested {
-      if runtime.state == .running { try? runtime.requestStop() }
-    } else {
-      let interactiveTTY =
-        !json && isatty(STDIN_FILENO) != 0 && isatty(STDOUT_FILENO) != 0
-      if interactiveTTY, let console = runtime.serialConsole {
-        let clientFD: Int32
-        do {
-          clientFD = try console.attachLocalClient()
-        } catch {
-          try? await runtime.forceStop()
-          throw error
-        }
-        activeConsoleFD = clientFD
-        defer {
-          activeConsoleFD = -1
-          Darwin.close(clientFD)
-        }
-
-        print(
-          "Running \(runtime.config.emoji) \(runtime.config.name) "
-            + "(press Enter, then ~. to stop, or Ctrl-])."
-        )
-        fflush(stdout)
-
-        enterRawTerminal()
-        defer { restoreTerminal() }
-
-        let stoppedByUser = await Task.detached {
-          VetroCLI.bridgeSanitizedStream(fd: clientFD, initialOutput: Data())
-        }.value
-        restoreTerminal()
-        if stoppedByUser && runtime.state.isActive {
-          requestShutdown(false)
-        }
-      } else if !json {
-        print(
-          "Running \(runtime.config.emoji) \(runtime.config.name) "
-            + "(\(runtime.id.uuidString)). Press Ctrl-C to shut down."
-        )
-        fflush(stdout)
-      }
-    }
-
-    await runtime.waitUntilInactive()
-    if runtime.state == .error {
-      throw VetroError.operation(
-        runtime.lastError ?? "virtual machine stopped with an error"
-      )
-    }
-    emit(
-      IPCResponse(
-        ok: true,
-        message: "Stopped \(runtime.config.name)",
-        vm: runtime.makeInfo()
-      ),
-      text: "Stopped \(runtime.config.emoji) \(runtime.config.name).",
-      json: json
-    )
-  }
-
   // MARK: - Helpers
 
   /// Expands `~` and resolves `path` against the current directory.
@@ -580,17 +436,10 @@ struct VetroCLI {
       identifier: identifier,
       in: try store.loadAll()
     )
-    if store.isLocked(id: cfg.id) {
-      throw VetroError.operation(
-        "'\(cfg.name)' is already running in another process"
-      )
-    }
+    if store.isLocked(id: cfg.id) { throw VetroError.inUse(cfg.name) }
 
     guard let appURL = resolveApp() else {
-      throw VetroError.operation(
-        "Vetro.app not found. Open Vetro.app first, or run "
-          + "'vetro run \(cfg.name)' for standalone headless execution."
-      )
+      throw VetroError.operation("Vetro.app not found. Open Vetro.app first.")
     }
     try launchApp(appURL, store.baseDirectory)
 
@@ -600,15 +449,14 @@ struct VetroCLI {
     guard listening else {
       throw VetroError.operation(
         "Vetro.app is still opening; once it finishes launching, retry "
-          + "'vetro start' (or use 'vetro run' to boot in this terminal)."
+          + "'vetro start'."
       )
     }
     try control(
       .start,
       id: cfg.id.uuidString,
       verb: "Started",
-      hint: "Vetro.app is not responding. Retry 'vetro start \(cfg.name)' "
-        + "or run 'vetro run \(cfg.name)' for standalone headless execution.",
+      hint: "Vetro.app is not responding. Retry 'vetro start \(cfg.name)'.",
       via: client,
       json: json
     )
@@ -663,114 +511,28 @@ struct VetroCLI {
     ) && isDir.boolValue
   }
 
-  /// How `vetro stop` finds and signals a standalone `vetro run` process
-  /// holding a machine's lock; injectable for tests.
-  struct LockHolderControl {
-    var holderPID: (UUID) -> pid_t?
-    var isStandaloneVetro: (pid_t) -> Bool = isVetroCLIProcess
-    var signal: (pid_t, Int32) -> Int32 = { Darwin.kill($0, $1) }
-    /// Time a forced stop gets to power off before `SIGKILL`.
-    var forceGrace: Duration = .milliseconds(1_500)
-    /// Time to release the lock after `SIGKILL`.
-    var killGrace: Duration = .milliseconds(500)
-
-    static func live(_ store: VMStore) -> Self {
-      Self(holderPID: { store.holderPID(id: $0) })
-    }
-  }
-
   static func stopVM(
     identifier: String,
     force: Bool,
     store: VMStore,
     client: IPCClient,
-    json: Bool,
-    holder: LockHolderControl? = nil
+    json: Bool
   ) throws {
-    if let infoResp = try sendIfRunningChecked(
-      IPCRequest(command: .info, identifier: identifier),
+    if let resp = try sendIfRunningChecked(
+      IPCRequest(command: force ? .forceStop : .stop, identifier: identifier),
       via: client
-    ),
-      let vm = infoResp.vm,
-      !vm.runningExternally,
-      vm.state.isActive
-    {
-      try control(
-        force ? .forceStop : .stop,
-        id: identifier,
-        verb: "Stopped",
-        via: client,
-        json: json
-      )
+    ) {
+      emit(resp, text: resp.message ?? "Stopped \(identifier)", json: json)
       return
     }
 
-    let holder = holder ?? .live(store)
     let cfg = try VMStore.resolveConfig(
       identifier: identifier,
       in: try store.loadAll()
     )
-    guard let pid = holder.holderPID(cfg.id) else {
-      throw VetroError.operation("'\(cfg.name)' is not running")
-    }
-    guard pid > 1, pid != getpid(), holder.isStandaloneVetro(pid) else {
-      throw VetroError.operation(
-        "'\(cfg.name)' is locked by PID \(pid) (not a standalone vetro process)"
-      )
-    }
-    guard holder.signal(pid, force ? SIGUSR1 : SIGTERM) == 0 || errno == ESRCH
-    else {
-      throw VetroError.operation(
-        "failed to signal PID \(pid): \(POSIXIO.errorString())"
-      )
-    }
-    guard force else {
-      let msg = "Sent shutdown signal to \(cfg.name)"
-      emit(
-        IPCResponse(
-          ok: true,
-          message: msg,
-          vm: VMInfo(config: cfg, state: .running, runningExternally: true)
-        ),
-        text: msg,
-        json: json
-      )
-      return
-    }
-
-    let released = { holder.holderPID(cfg.id) != pid }
-    let grace = holder.forceGrace
-    if !waitUntil(timeout: grace, every: .milliseconds(50), released) {
-      _ = holder.signal(pid, SIGKILL)
-      guard
-        waitUntil(timeout: holder.killGrace, every: .milliseconds(25), released)
-      else {
-        throw VetroError.operation(
-          "failed to stop '\(cfg.name)' (PID \(pid) still holds lock)"
-        )
-      }
-    }
-    notifyAppRefresh(via: client)
-    let msg = "Stopped \(cfg.name)"
-    emit(
-      IPCResponse(
-        ok: true,
-        message: msg,
-        vm: VMInfo(config: cfg, state: .stopped)
-      ),
-      text: msg,
-      json: json
-    )
-  }
-
-  private static func isVetroCLIProcess(pid: pid_t) -> Bool {
-    var buf = [CChar](repeating: 0, count: 4_096)
-    let len = proc_pidpath(pid, &buf, UInt32(buf.count))
-    guard len > 0 else { return false }
-    let path = buf.withUnsafeBufferPointer {
-      String(cString: $0.baseAddress!)
-    }
-    return URL(fileURLWithPath: path).lastPathComponent == "vetro"
+    throw store.isLocked(id: cfg.id)
+      ? VetroError.inUse(cfg.name)
+      : VetroError.operation("\(cfg.name) is not running")
   }
 
   private static func control(
@@ -857,7 +619,7 @@ struct VetroCLI {
   }
 
   private static func printInfo(_ vm: VMInfo) {
-    let stateLabel = vm.runningExternally ? "running (cli)" : vm.state.rawValue
+    let stateLabel = vm.state.rawValue
     let ipLine = vm.ipAddress.map { "\nIP Address: \($0)" } ?? ""
     let isoLine: String =
       if let iso = vm.isoPath {

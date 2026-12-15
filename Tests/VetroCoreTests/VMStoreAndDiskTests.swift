@@ -230,7 +230,7 @@ struct VMStoreAndDiskTests {
 
   @Test
   @MainActor
-  func vmLockEnforcesExclusivityAndReportsHolderPID() throws {
+  func vmLockEnforcesExclusivityAcrossProcesses() async throws {
     let (tempDir, store) = makeTempStore()
     defer { try? FileManager.default.removeItem(at: tempDir) }
 
@@ -241,8 +241,6 @@ struct VMStoreAndDiskTests {
     let manager = VMManager(store: store)
     let runtime = try #require(manager.vm(for: created.id))
     #expect(!store.isLocked(id: created.id))
-    #expect(store.holderPID(id: created.id) == nil)
-    #expect(!runtime.isLockedExternally)
     #expect(!runtime.isBusy)
 
     let lock = try store.acquireLock(for: created.id)
@@ -255,14 +253,12 @@ struct VMStoreAndDiskTests {
     )
     #expect((attrs[.posixPermissions] as? NSNumber)?.intValue == 0o600)
     #expect(store.isLocked(id: created.id))
-    #expect(store.holderPID(id: created.id) == getpid())
-    manager.refreshExternalStates()
-    #expect(runtime.isLockedExternally)
-    #expect(runtime.isBusy)
-    #expect(runtime.makeInfo().runningExternally)
-
-    // Hardware edits, second acquire, delete, and disk resize all fail while
-    // locked.
+    // Starting, hardware edits, second acquire, delete, and disk resize all
+    // fail while locked.
+    await #expect(
+      throws: VetroError.inUse("Locked Box")
+    ) { try await runtime.start() }
+    #expect(runtime.state == .stopped)
     var modified = runtime.config
     modified.cpuCount = max(1, modified.cpuCount == 1 ? 2 : 1)
     #expect(throws: VetroError.self) {
@@ -285,9 +281,6 @@ struct VMStoreAndDiskTests {
     // resize, and delete.
     lock.release()
     #expect(!store.isLocked(id: created.id))
-    #expect(store.holderPID(id: created.id) == nil)
-    manager.refreshExternalStates()
-    #expect(!runtime.isLockedExternally)
     #expect(!runtime.isBusy)
 
     // Cross-process fcntl(F_SETLK) lock must report the child's exact PID.
@@ -315,14 +308,13 @@ struct VMStoreAndDiskTests {
     let readyByte = readyPipe.fileHandleForReading.readData(ofLength: 1)
     #expect(readyByte == Data("R".utf8))
     #expect(store.isLocked(id: created.id))
-    #expect(store.holderPID(id: created.id) == proc.processIdentifier)
     #expect(throws: VetroError.self) {
       _ = try store.acquireLock(for: created.id)
     }
     proc.terminate()
     proc.waitUntilExit()
 
-    #expect(store.holderPID(id: created.id) == nil)
+    #expect(!store.isLocked(id: created.id))
     try DiskImage.resize(at: store.diskURL(for: created.id), newSizeGiB: 12)
     try store.delete(id: created.id)
   }

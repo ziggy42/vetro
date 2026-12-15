@@ -59,8 +59,6 @@ final class WorkspaceCoordinator {
   }
 
   func openConsoleWindow(for vm: VMRuntime) {
-    vm.refreshExternalLockState()
-    guard !vm.isLockedExternally else { return }
     NSApp.activate()
     startOrResumeIfNeeded(vm)
     if let onOpenConsoleWindow {
@@ -176,8 +174,6 @@ final class WorkspaceCoordinator {
   ) {
     switch action {
     case .open:
-      vm.refreshExternalLockState()
-      guard !vm.isLockedExternally else { return }
       startOrResumeIfNeeded(vm)
       openConsole(vm.id)
     case .pause:
@@ -289,26 +285,19 @@ final class VetroAppDelegate: NSObject, NSApplicationDelegate {
   }
 
   func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
-    manager.refreshExternalStates()
     let menu = NSMenu()
     let activeVMs = manager.vms.filter { $0.isBusy }
     let stoppedVMs = manager.vms.filter { !$0.isBusy }
 
     for vm in activeVMs {
-      let isExternal = vm.isLockedExternally && !vm.state.isActive
-      let title =
-        isExternal
-        ? "In CLI: \(vm.config.emoji) \(vm.config.name)"
-        : "\(vm.state == .paused ? "Resume" : "Open") "
-          + "\(vm.config.emoji) \(vm.config.name)"
       let item = NSMenuItem(
-        title: title,
-        action: isExternal ? nil : #selector(openMachineFromDock(_:)),
+        title: "\(vm.state == .paused ? "Resume" : "Open") "
+          + "\(vm.config.emoji) \(vm.config.name)",
+        action: #selector(openMachineFromDock(_:)),
         keyEquivalent: ""
       )
-      item.target = isExternal ? nil : self
+      item.target = self
       item.representedObject = vm.id
-      item.isEnabled = !isExternal
       menu.addItem(item)
     }
 
@@ -848,8 +837,7 @@ struct ManagerWindowView: View {
         },
         deleteSelected: {
           guard !coordinator.hasOpenManagerModal,
-            let vm = coordinator.selectedVM,
-            !vm.isLockedExternally
+            let vm = coordinator.selectedVM
           else { return }
           coordinator.pendingDeleteVM = vm
         },
@@ -857,9 +845,7 @@ struct ManagerWindowView: View {
         canOpenSettings:
           !manager.vms.isEmpty && !coordinator.hasOpenManagerModal,
         canDeleteSelected:
-          coordinator.selectedVM != nil
-          && !(coordinator.selectedVM?.isLockedExternally ?? false)
-          && !coordinator.hasOpenManagerModal
+          coordinator.selectedVM != nil && !coordinator.hasOpenManagerModal
       )
     )
     .sheet(item: $coordinator.newMachineRequest) { request in

@@ -104,14 +104,9 @@ extension Binding where Value == Bool {
 /// Compact lifecycle dot (or mini spinner while transitioning).
 struct StatusDot: View {
   let state: VMState
-  var isLockedExternally: Bool = false
 
   var body: some View {
-    if isLockedExternally && !state.isActive {
-      Circle()
-        .fill(Color.green)
-        .frame(width: 7, height: 7)
-    } else if state.isTransitioning {
+    if state.isTransitioning {
       ProgressView()
         .controlSize(.mini)
         .scaleEffect(0.68)
@@ -127,18 +122,11 @@ struct StatusDot: View {
 /// Frosted status indicator capsule displayed in settings.
 struct StatusCapsule: View {
   let state: VMState
-  var isLockedExternally: Bool = false
-
-  private var labelText: String {
-    isLockedExternally && !state.isActive
-      ? "Running in CLI"
-      : state.displayName
-  }
 
   var body: some View {
     HStack(spacing: 5) {
-      StatusDot(state: state, isLockedExternally: isLockedExternally)
-      Text(labelText)
+      StatusDot(state: state)
+      Text(state.displayName)
         .font(.system(size: 11, weight: .semibold))
     }
     .padding(.horizontal, 9)

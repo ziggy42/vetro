@@ -204,6 +204,8 @@ public enum VetroError: LocalizedError, Sendable, Equatable {
   case alreadyRunning(String)
   case ipcError(String)
   case operation(String)
+  /// Another process holds the lock of the machine with this name.
+  case inUse(String)
 
   public var errorDescription: String? {
     switch self {
@@ -214,6 +216,8 @@ public enum VetroError: LocalizedError, Sendable, Equatable {
       return "Multiple virtual machines match '\(name)'; specify a UUID instead"
     case .ipcError(let msg):
       return "IPC error: \(msg)"
+    case .inUse(let name):
+      return "\(name) is in use by another process"
     }
   }
 }

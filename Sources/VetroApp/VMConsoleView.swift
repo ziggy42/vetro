@@ -170,7 +170,7 @@ struct VMConsoleView: View {
         withAnimation(.easeOut(duration: 0.4)) { showInputHint = false }
       } else if !vm.state.isActive && !wasActiveInConsole && !isRestarting {
         // Close cleanly if startup aborted before entering .starting (e.g.
-        // external CLI lock contention or immediate retry failure).
+        // another process holding the lock or immediate retry failure).
         try? await Task.sleep(for: .milliseconds(1_200))
         guard !Task.isCancelled else { return }
         if !vm.state.isActive && !wasActiveInConsole && !isRestarting {

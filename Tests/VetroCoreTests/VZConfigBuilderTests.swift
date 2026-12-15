@@ -231,28 +231,6 @@ struct VZConfigBuilderTests {
     #expect(vzConfig.consoleDevices.isEmpty)
   }
 
-  @Test func headlessConfigOmitsGraphicsKeyboardAndPointingDevices() throws {
-    let (tempDir, store) = makeTempStore()
-    defer { try? FileManager.default.removeItem(at: tempDir) }
-
-    let config = try store.create(VMConfig.makeDefault(name: "Server VM"))
-    let console = try SerialConsole()
-    defer { console.close() }
-
-    let vzConfig = try VZConfigBuilder.buildUnvalidated(
-      for: config,
-      store: store,
-      serialConsole: console,
-      headless: true
-    )
-    #expect(vzConfig.graphicsDevices.isEmpty)
-    #expect(vzConfig.keyboards.isEmpty)
-    #expect(vzConfig.pointingDevices.isEmpty)
-    #expect(vzConfig.serialPorts.count == 1)
-    #expect(vzConfig.storageDevices.count == 1)
-    #expect(vzConfig.networkDevices.count == 1)
-  }
-
   @Test func missingISOThrowsActionableErrorAtBuildTime() throws {
     let (tempDir, store) = makeTempStore()
     defer { try? FileManager.default.removeItem(at: tempDir) }

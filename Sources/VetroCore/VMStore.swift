@@ -13,13 +13,11 @@ internal final class VMLock: @unchecked Sendable {
   private var fd: Int32
   private let key: String
 
-  init(path: String) throws {
+  init(path: String, name: String = "The machine") throws {
     let lockKey = Self.canonicalLockPath(path)
     let opened: Int32 = try Self.heldPaths.withLock { paths in
       guard !paths.contains(lockKey) else {
-        throw VetroError.operation(
-          "virtual machine is currently in use by another process"
-        )
+        throw VetroError.inUse(name)
       }
       let fd = open(
         path,
@@ -35,9 +33,7 @@ internal final class VMLock: @unchecked Sendable {
       fl.l_whence = Int16(SEEK_SET)
       if fcntl(fd, F_SETLK, &fl) != 0 {
         if errno == EACCES || errno == EAGAIN {
-          throw VetroError.operation(
-            "virtual machine is currently in use by another process"
-          )
+          throw VetroError.inUse(name)
         }
         try POSIXIO.check(false, "lock VM")
       }
@@ -62,32 +58,24 @@ internal final class VMLock: @unchecked Sendable {
     }
   }
 
-  /// Lock-free probe returning the PID currently holding `.lock` for
-  /// `vmDirectory`, or `nil` if unlocked.
-  static func holderPID(for vmDirectory: URL) -> pid_t? {
+  /// Lock-free probe: `true` iff any process (this one included) holds the
+  /// exclusive lock for `vmDirectory`.
+  static func isLocked(for vmDirectory: URL) -> Bool {
     let path = vmDirectory.appending(
       path: ".lock",
       directoryHint: .notDirectory
     ).path
     let lockKey = canonicalLockPath(path)
     return heldPaths.withLock { paths in
-      if paths.contains(lockKey) { return getpid() }
+      if paths.contains(lockKey) { return true }
       let fd = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
-      guard fd >= 0 else { return nil }
+      guard fd >= 0 else { return false }
       defer { Darwin.close(fd) }
       var fl = flock()
       fl.l_type = Int16(F_WRLCK)
       fl.l_whence = Int16(SEEK_SET)
-      guard fcntl(fd, F_GETLK, &fl) == 0 else { return nil }
-      guard fl.l_type != Int16(F_UNLCK), fl.l_pid > 0 else { return nil }
-      return fl.l_pid
+      return fcntl(fd, F_GETLK, &fl) == 0 && fl.l_type != Int16(F_UNLCK)
     }
-  }
-
-  /// Lock-free probe returning `true` iff any process currently holds the
-  /// exclusive lock for `vmDirectory`.
-  static func isLocked(for vmDirectory: URL) -> Bool {
-    holderPID(for: vmDirectory) != nil
   }
 
   private static func canonicalLockPath(_ path: String) -> String {
@@ -239,18 +227,16 @@ public final class VMStore: Sendable {
     FileManager.default.fileExists(atPath: vmDirectory(for: id).path)
   }
 
-  /// Returns the PID currently holding this VM's `.lock`, or `nil` if unlocked.
-  public func holderPID(id: UUID) -> pid_t? {
-    VMLock.holderPID(for: vmDirectory(for: id))
-  }
-
   /// Returns `true` if any process currently holds this VM's `.lock`.
   public func isLocked(id: UUID) -> Bool {
     VMLock.isLocked(for: vmDirectory(for: id))
   }
 
-  internal func acquireLock(for id: UUID) throws -> VMLock {
-    try VMLock(path: lockURL(for: id).path)
+  internal func acquireLock(
+    for id: UUID,
+    name: String = "The machine"
+  ) throws -> VMLock {
+    try VMLock(path: lockURL(for: id).path, name: name)
   }
 
   /// Creates a new VM directory (0700), sparse disk image, and atomic config.

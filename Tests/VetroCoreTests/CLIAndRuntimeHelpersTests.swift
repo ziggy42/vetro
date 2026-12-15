@@ -40,7 +40,7 @@ struct CLIAndRuntimeHelpersTests {
     }
   }
 
-  @Test func vmInfoOfflineReflectsExternalLock() throws {
+  @Test func vmInfoOfflineIgnoresOtherProcesses() throws {
     let dir = try makeShortTempDir()
     defer { try? FileManager.default.removeItem(at: dir) }
     let store = VMStore(baseDirectory: dir)
@@ -48,13 +48,12 @@ struct CLIAndRuntimeHelpersTests {
 
     let idle = VMInfo(offline: config, store: store)
     #expect(idle.state == .stopped)
-    #expect(!idle.runningExternally)
 
     let lock = try store.acquireLock(for: config.id)
     defer { lock.release() }
+    // Same answer as Vetro.app gives: starting it is what reports the lock.
     let locked = VMInfo(offline: config, store: store)
-    #expect(locked.state == .running)
-    #expect(locked.runningExternally)
+    #expect(locked.state == .stopped)
   }
 
   // MARK: - DHCP batching
@@ -138,62 +137,6 @@ struct CLIAndRuntimeHelpersTests {
     #expect(b.ipAddress == nil)
   }
 
-  // MARK: - Serial console local client
-
-  @Test func serialConsoleLocalClientStreamsAndReleasesOnClose() throws {
-    let console = try SerialConsole()
-    defer { console.close() }
-
-    let fd = try console.attachLocalClient()
-    // The console stays exclusive while the local client is attached.
-    #expect(throws: VetroError.self) { try console.attachLocalClient() }
-
-    let flags = fcntl(fd, F_GETFD)
-    #expect(flags >= 0 && (flags & FD_CLOEXEC) != 0)
-
-    // Wait for the background bridge to attach, then guest output flows.
-    var tv = timeval(tv_sec: 2, tv_usec: 0)
-    _ = setsockopt(
-      fd,
-      SOL_SOCKET,
-      SO_RCVTIMEO,
-      &tv,
-      socklen_t(MemoryLayout<timeval>.size)
-    )
-    var received = Data()
-    let deadline = ContinuousClock.now + .seconds(3)
-    var buf = [UInt8](repeating: 0, count: 256)
-    while !String(decoding: received, as: UTF8.self).contains("hello"),
-      ContinuousClock.now < deadline
-    {
-      console.writeGuestTestOutput(Data("hello\n".utf8))
-      var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-      if poll(&pfd, 1, 100) > 0 {
-        let n = POSIXIO.read(fd: fd, into: &buf)
-        if n > 0 { received.append(contentsOf: buf[0..<n]) }
-      }
-    }
-    #expect(String(decoding: received, as: UTF8.self).contains("hello"))
-
-    // Closing our end ends the bridge and frees the reservation.
-    Darwin.close(fd)
-    let freed = VetroCLI.waitUntil(
-      timeout: .seconds(3),
-      every: .milliseconds(20)
-    ) {
-      guard (try? console.reserveClient()) != nil else { return false }
-      console.releaseReservation()
-      return true
-    }
-    #expect(freed)
-  }
-
-  @Test func serialConsoleLocalClientRefusedAfterClose() throws {
-    let console = try SerialConsole()
-    console.close()
-    #expect(throws: VetroError.self) { try console.attachLocalClient() }
-  }
-
   // MARK: - OwnedFD
 
   @Test func ownedFDClosesUnlessReleased() {
@@ -255,100 +198,34 @@ struct CLIAndRuntimeHelpersTests {
     )
   }
 
-  // MARK: - vetro stop (standalone lock holder)
+  // MARK: - vetro stop without Vetro.app
 
-  /// Fake `vetro run` process: records signals and, optionally, drops its
-  /// lock after a given signal.
-  private final class FakeHolder: @unchecked Sendable {
-    var pid: pid_t? = 424_242
-    var isVetro = true
-    var releasesOn: Int32?
-    var signals: [Int32] = []
-
-    func control() -> VetroCLI.LockHolderControl {
-      VetroCLI.LockHolderControl(
-        holderPID: { _ in self.pid },
-        isStandaloneVetro: { _ in self.isVetro },
-        signal: { _, sig in
-          self.signals.append(sig)
-          if sig == self.releasesOn { self.pid = nil }
-          return 0
-        },
-        forceGrace: .milliseconds(100),
-        killGrace: .milliseconds(100)
-      )
-    }
-  }
-
-  private func stop(
-    _ holder: FakeHolder,
-    force: Bool,
-    store: VMStore
-  ) throws {
-    try VetroCLI.stopVM(
-      identifier: "Arch",
-      force: force,
-      store: store,
-      client: IPCClient(socketURL: store.socketURL),
-      json: true,
-      holder: holder.control()
-    )
-  }
-
-  @Test func stopStandaloneSignalsAndEscalates() throws {
+  @Test func stopWithoutAppReportsLockState() throws {
     let dir = try makeShortTempDir()
     defer { try? FileManager.default.removeItem(at: dir) }
     let store = VMStore(baseDirectory: dir)
-    _ = try store.create(VMConfig.makeDefault(name: "Arch"))
-
-    // Not running at all.
-    let idle = FakeHolder()
-    idle.pid = nil
-    #expect(throws: VetroError.operation("'Arch' is not running")) {
-      try stop(idle, force: false, store: store)
-    }
-    #expect(idle.signals.isEmpty)
-
-    // Locked by something that is not a standalone vetro: never signalled.
-    let foreign = FakeHolder()
-    foreign.isVetro = false
-    #expect(throws: VetroError.self) {
-      try stop(foreign, force: true, store: store)
-    }
-    #expect(foreign.signals.isEmpty)
-
-    // Our own PID or launchd are never signalled either.
-    for pid in [getpid(), 1] {
-      let unsafe = FakeHolder()
-      unsafe.pid = pid
-      #expect(throws: VetroError.self) {
-        try stop(unsafe, force: true, store: store)
-      }
-      #expect(unsafe.signals.isEmpty)
+    let cfg = try store.create(VMConfig.makeDefault(name: "Arch"))
+    let stop = {
+      try VetroCLI.stopVM(
+        identifier: "Arch",
+        force: true,
+        store: store,
+        client: IPCClient(socketURL: store.socketURL),
+        json: true
+      )
     }
 
-    // Graceful stop sends SIGTERM once and does not wait.
-    let graceful = FakeHolder()
-    try stop(graceful, force: false, store: store)
-    #expect(graceful.signals == [SIGTERM])
-
-    // Forced stop: SIGUSR1 suffices when the runner powers off in time.
-    let cooperative = FakeHolder()
-    cooperative.releasesOn = SIGUSR1
-    try stop(cooperative, force: true, store: store)
-    #expect(cooperative.signals == [SIGUSR1])
-
-    // Escalates to SIGKILL when the runner hangs.
-    let hung = FakeHolder()
-    hung.releasesOn = SIGKILL
-    try stop(hung, force: true, store: store)
-    #expect(hung.signals == [SIGUSR1, SIGKILL])
-
-    // Reports failure if even SIGKILL leaves the lock held.
-    let stuck = FakeHolder()
-    #expect(throws: VetroError.self) {
-      try stop(stuck, force: true, store: store)
+    #expect(throws: VetroError.operation("Arch is not running")) {
+      try stop()
     }
-    #expect(stuck.signals == [SIGUSR1, SIGKILL])
+    let lock = try store.acquireLock(for: cfg.id)
+    defer { lock.release() }
+    #expect(
+      throws: VetroError.inUse("Arch")
+    ) { try stop() }
+    #expect(
+      VetroError.inUse("Arch").localizedDescription
+        == "Arch is in use by another process"
+    )
   }
 }

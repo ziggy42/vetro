@@ -34,13 +34,11 @@ public struct VMInfo: Codable, Sendable, Equatable {
   public let sharedFolderCount: Int
   public let createdAt: Date
   public let lastStartedAt: Date?
-  public let runningExternally: Bool
 
   public init(
     config: VMConfig,
     state: VMState,
-    ipAddress: String? = nil,
-    runningExternally: Bool = false
+    ipAddress: String? = nil
   ) {
     self.id = config.id
     self.name = config.name
@@ -61,18 +59,11 @@ public struct VMInfo: Codable, Sendable, Equatable {
     self.sharedFolderCount = config.security.sharedFolders.count
     self.createdAt = config.createdAt
     self.lastStartedAt = config.lastStartedAt
-    self.runningExternally = runningExternally
   }
 
-  /// Snapshot of a machine read from disk without a live runtime: reported
-  /// as running (externally) when another process holds its lock.
+  /// Snapshot of a machine read from disk without a live runtime.
   public init(offline config: VMConfig, store: VMStore) {
-    let locked = store.isLocked(id: config.id)
-    self.init(
-      config: config,
-      state: locked ? .running : .stopped,
-      runningExternally: locked
-    )
+    self.init(config: config, state: .stopped)
   }
 }
 
@@ -552,12 +543,10 @@ public final class IPCServer: @unchecked Sendable {
     do {
       switch request.command {
       case .list:
-        manager.refreshExternalStates()
         await VMRuntime.refreshIPAddresses(manager.vms)
         return IPCResponse(ok: true, vms: manager.vms.map { $0.makeInfo() })
       case .info:
         let rt = try resolve(request.identifier)
-        rt.refreshExternalLockState()
         await rt.refreshIPAddress()
         return IPCResponse(ok: true, vm: rt.makeInfo())
       case .ejectISO:
@@ -566,6 +555,9 @@ public final class IPCServer: @unchecked Sendable {
         return okVM("Updated \(rt.config.name)", rt)
       case .start, .pause, .resume, .stop, .forceStop:
         let rt = try resolve(request.identifier)
+        if [.stop, .forceStop].contains(request.command), !rt.state.isActive {
+          return .failure("\(rt.config.name) is not running")
+        }
         let prefix: String
         switch request.command {
         case .start:
