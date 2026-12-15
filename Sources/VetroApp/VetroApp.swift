@@ -378,23 +378,34 @@ final class VetroAppDelegate: NSObject, NSApplicationDelegate {
       return .terminateNow
     }
     isTerminating = true
+    // The CLI can't start or change machines while they are put away.
+    manager.isQuitting = true
     Task { @MainActor in
       await manager.settleTransitions()
       let unsaveable = manager.unsaveableVMs
       guard unsaveable.isEmpty || confirmShutDown(unsaveable) else {
-        isTerminating = false
-        NSApp.reply(toApplicationShouldTerminate: false)
-        return
+        return cancelTermination()
       }
-      // No more requests from the CLI while machines are put away.
+      // A save can still fail (a full disk, say): ask before shutting
+      // those down too.
+      let failed = await manager.saveAllForQuit().filter { vm in
+        !unsaveable.contains { $0 === vm }
+      }
+      guard failed.isEmpty || confirmShutDown(failed) else {
+        return cancelTermination()
+      }
+      await manager.stopAllRunning()
       ipcServer?.stop()
       ipcServer = nil
-      if !(await manager.saveAllForQuit()).isEmpty {
-        await manager.stopAllRunning()
-      }
       NSApp.reply(toApplicationShouldTerminate: true)
     }
     return .terminateLater
+  }
+
+  private func cancelTermination() {
+    isTerminating = false
+    manager.isQuitting = false
+    NSApp.reply(toApplicationShouldTerminate: false)
   }
 
   private func confirmShutDown(_ vms: [VMRuntime]) -> Bool {

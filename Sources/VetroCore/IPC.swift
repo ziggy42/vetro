@@ -543,6 +543,9 @@ public final class IPCServer: @unchecked Sendable {
 
   @MainActor
   private func handle(_ request: IPCRequest) async -> IPCResponse {
+    if request.command.isLifecycleMutation, manager.isQuitting {
+      return .failure("Vetro is quitting")
+    }
     do {
       switch request.command {
       case .list:

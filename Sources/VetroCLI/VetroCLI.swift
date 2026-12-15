@@ -182,7 +182,14 @@ struct VetroCLI {
       guard store.hasSavedState(id: cfg.id) else {
         throw VetroError.operation("\(cfg.name) is not paused")
       }
-      try startVM(identifier: id, store: store, client: client, json: json)
+      try openAppAndSend(
+        .resume,
+        to: cfg,
+        verb: "Resumed",
+        store: store,
+        client: client,
+        json: json
+      )
     case .stop(let id, let force):
       try stopVM(
         identifier: id,
@@ -469,7 +476,31 @@ struct VetroCLI {
       in: try store.loadAll()
     )
     if store.isLocked(id: cfg.id) { throw VetroError.inUse(cfg.name) }
+    try openAppAndSend(
+      .start,
+      to: cfg,
+      verb: "Started",
+      store: store,
+      client: client,
+      json: json,
+      resolveApp: resolveApp,
+      launchApp: launchApp,
+      waitTimeout: waitTimeout
+    )
+  }
 
+  /// Opens Vetro.app (which hosts every machine) and sends it `command`.
+  private static func openAppAndSend(
+    _ command: IPCCommand,
+    to cfg: VMConfig,
+    verb: String,
+    store: VMStore,
+    client: IPCClient,
+    json: Bool,
+    resolveApp: () -> URL? = { resolveAppBundleURL() },
+    launchApp: (URL, URL) throws -> Void = launchCompanionApp,
+    waitTimeout: Duration = .seconds(15)
+  ) throws {
     guard let appURL = resolveApp() else {
       throw VetroError.operation("Vetro.app not found. Open Vetro.app first.")
     }
@@ -481,14 +512,15 @@ struct VetroCLI {
     guard listening else {
       throw VetroError.operation(
         "Vetro.app is still opening; once it finishes launching, retry "
-          + "'vetro start'."
+          + "'vetro \(command.rawValue)'."
       )
     }
     try control(
-      .start,
+      command,
       id: cfg.id.uuidString,
-      verb: "Started",
-      hint: "Vetro.app is not responding. Retry 'vetro start \(cfg.name)'.",
+      verb: verb,
+      hint: "Vetro.app is not responding. Retry "
+        + "'vetro \(command.rawValue) \(cfg.name)'.",
       via: client,
       json: json
     )

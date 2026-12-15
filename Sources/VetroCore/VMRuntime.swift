@@ -22,6 +22,8 @@ public final class VMRuntime: NSObject, Identifiable {
   @ObservationIgnored private var shutdownHintTask: Task<Void, Never>?
   @ObservationIgnored private var vmLock: VMLock?
   @ObservationIgnored private var ipRefreshTask: Task<Void, Never>?
+  /// `save()` is writing memory to disk; it alone may tear the VM down.
+  @ObservationIgnored private var isSaving = false
   /// Set by `forceStop()` while `save()` runs: the save must not stick.
   @ObservationIgnored private var saveCancelled = false
   @ObservationIgnored private var inactiveWaiters:
@@ -160,11 +162,11 @@ public final class VMRuntime: NSObject, Identifiable {
       let stillOwnsAttempt =
         startedVM == nil || self.virtualMachine === startedVM
       if stillOwnsAttempt {
-        console?.close()
-        lock.release()
         // Failing before the saved memory was used leaves it valid, so the
         // machine stays Paused and can be resumed (or force-stopped).
         let stillSaved = restoring && store.hasSavedState(id: id)
+        console?.close()
+        lock.release()
         teardown(
           state: stillSaved ? .saved : .error,
           error: error.localizedDescription
@@ -231,7 +233,12 @@ public final class VMRuntime: NSObject, Identifiable {
       state = .stopped
       return
     }
-    if state == .pausing { saveCancelled = true }
+    if isSaving {
+      // `save()` still holds the lock and the VM; it stops it when done.
+      saveCancelled = true
+      await waitUntilInactive()
+      return
+    }
     if state == .stopping {
       await waitUntilInactive()
       return
@@ -400,36 +407,44 @@ public final class VMRuntime: NSObject, Identifiable {
     }
 
     state = .pausing
+    isSaving = true
     saveCancelled = false
+    defer { isSaving = false }
     let target = store.savedStateURL(for: id)
     let temp = store.savingStateURL(for: id)
     unlink(temp.path)
+    var saveError: Error?
     do {
       try await vm.saveMachineStateTo(url: temp)
-      guard !saveCancelled, self.virtualMachine === vm else {
-        throw VetroError.operation("\(config.name) was stopped while saving")
+      if !saveCancelled {
+        try POSIXIO.check(
+          fchmodat(AT_FDCWD, temp.path, S_IRUSR | S_IWUSR, AT_SYMLINK_NOFOLLOW)
+            == 0,
+          "chmod saved state"
+        )
+        try POSIXIO.check(rename(temp.path, target.path) == 0, "rename")
       }
-      try POSIXIO.check(
-        fchmodat(AT_FDCWD, temp.path, S_IRUSR | S_IWUSR, AT_SYMLINK_NOFOLLOW)
-          == 0,
-        "chmod saved state"
-      )
-      try POSIXIO.check(rename(temp.path, target.path) == 0, "rename")
     } catch {
-      unlink(temp.path)
+      saveError = error
+    }
+    unlink(temp.path)
+    if let saveError, !saveCancelled {
       if self.virtualMachine === vm { state = mapVZState(vm.state) }
-      throw error
+      throw saveError
     }
+
+    // Stop quietly: this method tears down, so `guestDidStop` must not.
+    vm.delegate = nil
     try? await vm.stop()
+    guard self.virtualMachine === vm else { return }
     if saveCancelled {
-      // Force-stopped mid-save: honor it and forget the memory.
+      // Force Stop arrived mid-save: honor it and forget the memory, still
+      // holding the lock.
       store.removeSavedState(id: id)
-      if self.virtualMachine === vm { teardown(state: .stopped, error: nil) }
-      return
+      teardown(state: .stopped, error: nil)
+      throw VetroError.operation("\(config.name) was stopped while saving")
     }
-    if self.virtualMachine === vm || virtualMachine == nil {
-      teardown(state: .saved, error: nil)
-    }
+    teardown(state: .saved, error: nil)
   }
 
   internal func setStateForTesting(_ newState: VMState) {
@@ -686,6 +701,9 @@ public final class VMManager {
     vms.filter { $0.state.isActive && !($0.isGuestUp && $0.canSaveState) }
   }
 
+  /// Set while Vetro quits: the CLI can't start or change machines.
+  public var isQuitting = false
+
   /// Waits, at most `timeout`, for machines to finish starting, pausing,
   /// resuming or stopping, so quitting sees settled states.
   public func settleTransitions(timeout: Duration = .seconds(15)) async {
@@ -701,6 +719,7 @@ public final class VMManager {
   /// after Vetro reopens. Returns the machines that are still live.
   public func saveAllForQuit() async -> [VMRuntime] {
     // Each save awaits its own disk write, so they overlap on the main actor.
+    // (A task group here trips the compiler's region isolation checker.)
     let saves = vms.filter { $0.isGuestUp && $0.canSaveState }.map { runtime in
       Task { try? await runtime.save() }
     }

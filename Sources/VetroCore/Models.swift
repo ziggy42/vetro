@@ -194,11 +194,10 @@ public enum VMState: String, Codable, Sendable, Hashable {
 
   /// `true` while a live machine instance exists (holding the VM lock).
   public var isActive: Bool { ![.stopped, .saved, .error].contains(self) }
-  /// Paused in memory or saved to disk: either way Resume continues it.
   /// Holds the machine's disk: live, or saved to resume later. Hardware
   /// settings and duplicating wait until it is shut down.
   public var isBusy: Bool { isActive || self == .saved }
-
+  /// Paused in memory or saved to disk: either way Resume continues it.
   public var isPaused: Bool { self == .paused || self == .saved }
   public var isTransitioning: Bool {
     [.starting, .pausing, .resuming, .stopping].contains(self)
