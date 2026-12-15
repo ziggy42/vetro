@@ -9,19 +9,15 @@ public enum VZConfigBuilder: Sendable {
   public static let sharedFoldersTag = "vetro"
 
   /// Builds and validates a `VZVirtualMachineConfiguration` for the given VM.
-  /// `resuming` marks a machine saved to disk: its devices can't change, so
-  /// a missing file must be put back rather than removed.
   public static func build(
     for config: VMConfig,
     store: VMStore,
-    serialConsole: SerialConsole? = nil,
-    resuming: Bool = false
+    serialConsole: SerialConsole? = nil
   ) throws -> VZVirtualMachineConfiguration {
     let vzConfig = try buildUnvalidated(
       for: config,
       store: store,
-      serialConsole: serialConsole,
-      resuming: resuming
+      serialConsole: serialConsole
     )
     do {
       try vzConfig.validate()
@@ -38,8 +34,7 @@ public enum VZConfigBuilder: Sendable {
   public static func buildUnvalidated(
     for config: VMConfig,
     store: VMStore,
-    serialConsole: SerialConsole? = nil,
-    resuming: Bool = false
+    serialConsole: SerialConsole? = nil
   ) throws -> VZVirtualMachineConfiguration {
     // Re-validate immediately before boot to close TOCTOU gaps.
     try SecurityValidator.validateConfig(config, validateISO: false)
@@ -69,10 +64,7 @@ public enum VZConfigBuilder: Sendable {
     vzConfig.pointingDevices = [
       VZUSBScreenCoordinatePointingDeviceConfiguration()
     ]
-    vzConfig.usbControllers = try buildUSBControllers(
-      for: config,
-      resuming: resuming
-    )
+    vzConfig.usbControllers = try buildUSBControllers(for: config)
     vzConfig.storageDevices = try buildStorageDevices(for: config, store: store)
     vzConfig.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
 
@@ -105,8 +97,7 @@ public enum VZConfigBuilder: Sendable {
     }
 
     vzConfig.directorySharingDevices = try buildDirectorySharingDevices(
-      for: config,
-      resuming: resuming
+      for: config
     )
 
     if config.security.clipboardSharing {
@@ -164,26 +155,16 @@ public enum VZConfigBuilder: Sendable {
     return bootLoader
   }
 
-  /// Advice for a missing file a machine was saved with: it can only be
-  /// put back, or the saved session given up.
-  private static func putBackHint(_ config: VMConfig) -> String {
-    "Put it back to resume \(config.name) where it left off, or force stop "
-      + "\(config.name) to start over."
-  }
-
   private static func buildUSBControllers(
-    for config: VMConfig,
-    resuming: Bool
+    for config: VMConfig
   ) throws -> [VZUSBControllerConfiguration] {
     let controller = VZXHCIControllerConfiguration()
     if let isoPath = config.isoPath {
       guard FileManager.default.fileExists(atPath: isoPath) else {
         throw VetroError.validation(
           "Installer image not found at '\(isoPath)'. "
-            + (resuming
-              ? putBackHint(config)
-              : "Reconnect the drive, choose another image, or eject it in "
-                + "Settings (or run 'vetro set \(config.name) --eject-iso').")
+            + "Put it back, choose another image, or eject it in "
+            + "Settings (or run 'vetro set \(config.name) --eject-iso')."
         )
       }
       let isoURL = try SecurityValidator.validateISOPath(isoPath)
@@ -226,8 +207,7 @@ public enum VZConfigBuilder: Sendable {
   }
 
   private static func buildDirectorySharingDevices(
-    for config: VMConfig,
-    resuming: Bool
+    for config: VMConfig
   ) throws -> [VZDirectorySharingDeviceConfiguration] {
     guard !config.security.sharedFolders.isEmpty else { return [] }
     var dirs: [String: VZSharedDirectory] = [:]
@@ -236,9 +216,7 @@ public enum VZConfigBuilder: Sendable {
       guard FileManager.default.fileExists(atPath: folder.hostPath) else {
         throw VetroError.validation(
           "Shared folder not found at '\(folder.hostPath)'. "
-            + (resuming
-              ? putBackHint(config)
-              : "Reconnect the drive or remove it in Settings.")
+            + "Reconnect the drive or remove it in Settings."
         )
       }
       let url = try SecurityValidator.validateSharedFolderPath(folder.hostPath)

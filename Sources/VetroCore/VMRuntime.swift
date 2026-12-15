@@ -134,8 +134,7 @@ public final class VMRuntime: NSObject, Identifiable {
       let vzConfig = try VZConfigBuilder.build(
         for: config,
         store: store,
-        serialConsole: created,
-        resuming: restoring
+        serialConsole: created
       )
       canSaveState = (try? vzConfig.validateSaveRestoreSupport()) != nil
       let vm = VZVirtualMachine(configuration: vzConfig)

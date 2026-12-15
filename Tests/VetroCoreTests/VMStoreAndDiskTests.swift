@@ -318,9 +318,7 @@ struct VMStoreAndDiskTests {
     try FileManager.default.removeItem(at: iso)
     await #expect(throws: VetroError.self) { try await runtime.start() }
     #expect(runtime.state == .saved)
-    let message = try #require(runtime.lastError)
-    #expect(message.contains("Put it back to resume Gone"))
-    #expect(!message.contains("--eject-iso"))
+    #expect(runtime.lastError?.contains("--eject-iso") == true)
     #expect(store.hasSavedState(id: config.id))
     #expect(!store.isLocked(id: config.id))
 

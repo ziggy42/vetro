@@ -163,19 +163,14 @@ struct VetroCLI {
         json: json
       )
     case .pause(let id):
-      if let resp = try sendIfRunningChecked(
-        IPCRequest(command: .pause, identifier: id),
-        via: client
-      ) {
-        emit(resp, text: resp.message ?? "Paused \(id)", json: json)
-        return
-      }
-      // With Vetro closed, nothing is running.
-      let cfg = try VMStore.resolveConfig(
-        identifier: id,
-        in: try store.loadAll()
+      try control(
+        .pause,
+        id: id,
+        verb: "Paused",
+        hint: "\(id) is not running",
+        via: client,
+        json: json
       )
-      throw VetroError.operation("\(cfg.name) is not running")
     case .resume(let id):
       if let resp = try sendIfRunningChecked(
         IPCRequest(command: .resume, identifier: id),
@@ -527,18 +522,15 @@ struct VetroCLI {
           + "'vetro \(command.rawValue)'."
       )
     }
-    guard
-      let resp = try sendIfRunningChecked(
-        IPCRequest(command: command, identifier: cfg.id.uuidString),
-        via: client
-      )
-    else {
-      throw VetroError.operation(
-        "Vetro.app is not responding. Retry "
-          + "'vetro \(command.rawValue) \(cfg.name)'."
-      )
-    }
-    emit(resp, text: resp.message ?? "\(verb) \(cfg.name)", json: json)
+    try control(
+      command,
+      id: cfg.id.uuidString,
+      verb: verb,
+      hint: "Vetro.app is not responding. Retry "
+        + "'vetro \(command.rawValue) \(cfg.name)'.",
+      via: client,
+      json: json
+    )
   }
 
   private static func launchCompanionApp(
@@ -632,6 +624,23 @@ struct VetroCLI {
     throw store.isLocked(id: cfg.id)
       ? VetroError.inUse(cfg.name)
       : VetroError.operation("\(cfg.name) is not running")
+  }
+
+  private static func control(
+    _ cmd: IPCCommand,
+    id: String,
+    verb: String,
+    hint: String,
+    via client: IPCClient,
+    json: Bool
+  ) throws {
+    guard
+      let resp = try sendIfRunningChecked(
+        IPCRequest(command: cmd, identifier: id),
+        via: client
+      )
+    else { throw VetroError.operation(hint) }
+    emit(resp, text: resp.message ?? "\(verb) \(id)", json: json)
   }
 
   private static func confirmDelete(_ id: String, json: Bool) throws -> Bool {
