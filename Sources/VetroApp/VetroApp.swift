@@ -197,8 +197,21 @@ final class WorkspaceCoordinator {
       NSWorkspace.shared.activateFileViewerSelecting([
         manager.store.vmDirectory(for: vm.id)
       ])
+    case .duplicate:
+      duplicateVM(vm)
     case .delete:
       requestManagerPresentation(.delete(vm), revealManager: revealManager)
+    }
+  }
+
+  /// Like Finder's Duplicate, selects the copy so ⌘, renames it and
+  /// Return starts it.
+  func duplicateVM(_ vm: VMRuntime) {
+    guard vm.canDuplicate else { return }
+    do {
+      selectedVMID = try manager.duplicateVM(id: vm.id).id
+    } catch {
+      presentError(error.localizedDescription)
     }
   }
 
@@ -546,9 +559,11 @@ private struct ConsoleWindowAccessor: NSViewRepresentable {
 struct VetroActions {
   let openSettings: () -> Void
   let deleteSelected: () -> Void
+  let duplicateSelected: () -> Void
   let canCreateMachine: Bool
   let canOpenSettings: Bool
   let canDeleteSelected: Bool
+  let canDuplicateSelected: Bool
 }
 
 private struct VetroActionsKey: FocusedValueKey {
@@ -692,6 +707,9 @@ struct VetroCommands: Commands {
     }
     CommandGroup(after: .pasteboard) {
       Divider()
+      Button("Duplicate Machine") { actions?.duplicateSelected() }
+        .keyboardShortcut("d", modifiers: .command)
+        .disabled(!(actions?.canDuplicateSelected ?? false))
       Button("Delete Machine…", role: .destructive) {
         actions?.deleteSelected()
       }
@@ -841,11 +859,19 @@ struct ManagerWindowView: View {
           else { return }
           coordinator.pendingDeleteVM = vm
         },
+        duplicateSelected: {
+          guard !coordinator.hasOpenManagerModal,
+            let vm = coordinator.selectedVM
+          else { return }
+          coordinator.duplicateVM(vm)
+        },
         canCreateMachine: !coordinator.hasOpenManagerModal,
         canOpenSettings:
           !manager.vms.isEmpty && !coordinator.hasOpenManagerModal,
         canDeleteSelected:
-          coordinator.selectedVM != nil && !coordinator.hasOpenManagerModal
+          coordinator.selectedVM != nil && !coordinator.hasOpenManagerModal,
+        canDuplicateSelected: (coordinator.selectedVM?.canDuplicate ?? false)
+          && !coordinator.hasOpenManagerModal
       )
     )
     .sheet(item: $coordinator.newMachineRequest) { request in
@@ -956,9 +982,11 @@ struct ConsoleWindowView: View {
           if vm != nil && !hasModal { showSettings = true }
         },
         deleteSelected: {},
+        duplicateSelected: {},
         canCreateMachine: !hasModal && !coordinator.hasOpenManagerModal,
         canOpenSettings: vm != nil && !hasModal,
-        canDeleteSelected: false
+        canDeleteSelected: false,
+        canDuplicateSelected: false
       )
     )
     .vmAlerts(

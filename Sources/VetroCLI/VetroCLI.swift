@@ -106,6 +106,23 @@ struct VetroCLI {
         json: json
       )
 
+    case .clone(let id, let name):
+      let source = try VMStore.resolveConfig(
+        identifier: id,
+        in: try store.loadAll()
+      )
+      let vm = VMInfo(
+        config: try store.clone(id: source.id, name: name),
+        state: .stopped
+      )
+      notifyAppRefresh(via: client)
+      emit(
+        IPCResponse(ok: true, message: "Cloned \(vm.name)", vm: vm),
+        text: "Cloned \(source.emoji) \(source.name) as \(vm.emoji) "
+          + "\(vm.name) (\(vm.id.uuidString))",
+        json: json
+      )
+
     case .set(let id, var params):
       params.isoPath = params.isoPath.map(absolutePath)
       let vm: VMInfo

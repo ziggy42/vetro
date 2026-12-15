@@ -29,6 +29,9 @@ public final class VMRuntime: NSObject, Identifiable {
     config.isoPath.map { URL(fileURLWithPath: $0).lastPathComponent }
   }
 
+  /// `true` when the machine is off, so its disk can be copied.
+  public var canDuplicate: Bool { !isBusy }
+
   /// `true` while the guest OS is booted (running or paused).
   public var isGuestUp: Bool { state == .running || state == .paused }
 
@@ -541,6 +544,14 @@ public final class VMManager {
   @discardableResult
   public func createVM(_ config: VMConfig) throws -> VMRuntime {
     let runtime = VMRuntime(config: try store.create(config), store: store)
+    vms.append(runtime)
+    return runtime
+  }
+
+  /// Instantly copies a stopped machine (see `VMStore.clone`).
+  @discardableResult
+  public func duplicateVM(id: UUID) throws -> VMRuntime {
+    let runtime = VMRuntime(config: try store.clone(id: id), store: store)
     vms.append(runtime)
     return runtime
   }

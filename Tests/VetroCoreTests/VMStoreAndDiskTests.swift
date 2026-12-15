@@ -106,6 +106,127 @@ struct VMStoreAndDiskTests {
     #expect(try store.loadAll().isEmpty)
   }
 
+  @Test func cloneCopiesDiskWithFreshIdentity() throws {
+    let (tempDir, store) = makeTempStore()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    var input = VMConfig.makeDefault(name: "Base", emoji: "🧪")
+    input.diskSizeGiB = 10
+    input.security.networkMode = .none
+    let source = try store.create(input)
+    let marker = Data("installed".utf8)
+    let handle = try FileHandle(forWritingTo: store.diskURL(for: source.id))
+    try handle.write(contentsOf: marker)
+    try handle.close()
+    try Data("efi".utf8).write(to: store.nvramURL(for: source.id))
+
+    let clone = try store.clone(id: source.id)
+    #expect(clone.name == "Base 2")
+    #expect(clone.id != source.id)
+    #expect(clone.emoji == source.emoji)
+    #expect(clone.security == source.security)
+    #expect(clone.machineIdentifierData != source.machineIdentifierData)
+    #expect(clone.macAddress != source.macAddress)
+    #expect(try store.load(id: clone.id) == clone)
+
+    let fm = FileManager.default
+    let cloneDisk = store.diskURL(for: clone.id)
+    let head = try FileHandle(forReadingFrom: cloneDisk)
+    #expect(try head.read(upToCount: marker.count) == marker)
+    try head.close()
+    #expect(
+      DiskImage.usageBytes(at: cloneDisk)?.logical
+        == 10 * DiskImage.bytesPerGiB
+    )
+    #expect(
+      try Data(contentsOf: store.nvramURL(for: clone.id)) == Data("efi".utf8)
+    )
+    for url in [cloneDisk, store.nvramURL(for: clone.id)] {
+      let mode = try fm.attributesOfItem(atPath: url.path)[.posixPermissions]
+      #expect((mode as? NSNumber)?.intValue == 0o600)
+    }
+
+    // Writes to the clone never reach the source.
+    let writer = try FileHandle(forWritingTo: cloneDisk)
+    try writer.write(contentsOf: Data("changed!!".utf8))
+    try writer.close()
+    let src = try FileHandle(forReadingFrom: store.diskURL(for: source.id))
+    #expect(try src.read(upToCount: marker.count) == marker)
+    try src.close()
+
+    let named = try store.clone(id: source.id, name: "Task 42")
+    #expect(named.name == "Task 42")
+    #expect(throws: VetroError.self) {
+      try store.clone(id: source.id, name: "task 42")
+    }
+  }
+
+  @Test func cloneRefusesSymlinkedDisk() throws {
+    let (tempDir, store) = makeTempStore()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    var input = VMConfig.makeDefault(name: "Linked")
+    input.diskSizeGiB = 10
+    let source = try store.create(input)
+    let target = tempDir.appendingPathComponent("elsewhere.img")
+    try Data("secret".utf8).write(to: target)
+    try FileManager.default.setAttributes(
+      [.posixPermissions: 0o644],
+      ofItemAtPath: target.path
+    )
+    let disk = store.diskURL(for: source.id)
+    try FileManager.default.removeItem(at: disk)
+    try FileManager.default.createSymbolicLink(
+      at: disk,
+      withDestinationURL: target
+    )
+
+    #expect(throws: VetroError.self) { try store.clone(id: source.id) }
+    let mode = try FileManager.default.attributesOfItem(atPath: target.path)[
+      .posixPermissions]
+    #expect((mode as? NSNumber)?.intValue == 0o644)
+    #expect(try store.loadAll().count == 1)
+  }
+
+  @Test func cloneReportsLockErrorsThatAreNotContention() throws {
+    let (tempDir, store) = makeTempStore()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    var input = VMConfig.makeDefault(name: "Odd Lock")
+    input.diskSizeGiB = 10
+    let source = try store.create(input)
+    let lockURL = store.lockURL(for: source.id)
+    try? FileManager.default.removeItem(at: lockURL)
+    try FileManager.default.createSymbolicLink(
+      at: lockURL,
+      withDestinationURL: tempDir.appendingPathComponent("elsewhere")
+    )
+
+    do {
+      _ = try store.clone(id: source.id)
+      Issue.record("clone should fail")
+    } catch let error as VetroError {
+      guard case .alreadyRunning = error else { return }
+      Issue.record("a broken lock file must not read as a running machine")
+    }
+  }
+
+  @Test func cloneRefusesRunningSource() throws {
+    let (tempDir, store) = makeTempStore()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    var input = VMConfig.makeDefault(name: "Busy")
+    input.diskSizeGiB = 10
+    let source = try store.create(input)
+    let lock = try store.acquireLock(for: source.id)
+    defer { lock.release() }
+
+    #expect(
+      throws: VetroError.alreadyRunning("Shut down Busy before duplicating it.")
+    ) { try store.clone(id: source.id) }
+    #expect(try store.loadAll().count == 1)
+  }
+
   @Test func sparseDiskCreationResizeAndProtection() throws {
     let (tempDir, store) = makeTempStore()
     defer { try? FileManager.default.removeItem(at: tempDir) }

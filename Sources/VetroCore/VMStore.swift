@@ -198,10 +198,11 @@ public final class VMStore: Sendable {
   /// VM, ignoring the VM with `excluding` ID when renaming.
   public func ensureUniqueName(
     _ name: String,
-    excluding id: UUID? = nil
+    excluding id: UUID? = nil,
+    among configs: [VMConfig]? = nil
   ) throws {
     let lowered = name.lowercased()
-    let existing = try loadAll()
+    let existing = try configs ?? loadAll()
     if existing.contains(where: {
       $0.id != id && $0.name.lowercased() == lowered
     }) {
@@ -279,6 +280,91 @@ public final class VMStore: Sendable {
       throw error
     }
     return config
+  }
+
+  /// Creates a new VM from a stopped one. The disk and EFI variables are
+  /// APFS clones (`clonefile`), so this is instant and shares unchanged
+  /// blocks with the source. The clone gets a fresh machine identifier and
+  /// MAC address; settings, sharing and security posture are copied as-is.
+  @discardableResult
+  public func clone(id sourceID: UUID, name: String? = nil) throws -> VMConfig {
+    // Lock first, so the source can neither start nor change while copied.
+    let lock: VMLock
+    do {
+      lock = try acquireLock(for: sourceID)
+    } catch VetroError.inUse {
+      let source = try load(id: sourceID)
+      throw VetroError.alreadyRunning(
+        "Shut down \(source.name) before duplicating it."
+      )
+    }
+    defer { lock.release() }
+    let source = try load(id: sourceID)
+    let others = try loadAll()
+
+    var config = source
+    config.id = UUID()
+    config.name = try SecurityValidator.validateVMName(
+      name ?? Self.uniqueName(base: source.name, existing: others.map(\.name))
+    )
+    try ensureUniqueName(config.name, among: others)
+    config.createdAt = truncSec(Date())
+    config.lastStartedAt = nil
+    config.machineIdentifierData =
+      VZGenericMachineIdentifier().dataRepresentation
+    config.macAddress = VZMACAddress.randomLocallyAdministered().string
+    try SecurityValidator.validateConfig(config)
+
+    let dir = vmDirectory(for: config.id)
+    try ensurePrivateDirectory(at: dir)
+    do {
+      try Self.clonePrivateFile(
+        from: diskURL(for: sourceID),
+        to: diskURL(for: config.id)
+      )
+      try Self.clonePrivateFile(
+        from: nvramURL(for: sourceID),
+        to: nvramURL(for: config.id),
+        optional: true
+      )
+      try save(config, alreadyValidated: true)
+    } catch {
+      try? FileManager.default.removeItem(at: dir)
+      throw error
+    }
+    return config
+  }
+
+  /// Clones a regular file (never a symlink) with `fclonefileat` from an
+  /// `O_NOFOLLOW` descriptor, then makes the copy 0600.
+  private static func clonePrivateFile(
+    from src: URL,
+    to dst: URL,
+    optional: Bool = false
+  ) throws {
+    let fd = open(src.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+    if fd < 0, optional, errno == ENOENT { return }
+    try POSIXIO.check(fd >= 0, "open \(src.lastPathComponent)")
+    defer { close(fd) }
+    var info = stat()
+    try POSIXIO.check(fstat(fd, &info) == 0, "stat \(src.lastPathComponent)")
+    guard (info.st_mode & S_IFMT) == S_IFREG else {
+      throw VetroError.operation("refusing non-regular file at \(src.path)")
+    }
+    if fclonefileat(fd, AT_FDCWD, dst.path, 0) != 0 {
+      let code = errno
+      if code == ENOTSUP || code == EXDEV {
+        throw VetroError.operation(
+          "Cloning needs the Vetro data directory on an APFS volume."
+        )
+      }
+      try POSIXIO.check(false, "clone \(src.lastPathComponent)", code: code)
+    }
+    try POSIXIO.check(
+      fchmodat(AT_FDCWD, dst.path, S_IRUSR | S_IWUSR, AT_SYMLINK_NOFOLLOW)
+        == 0,
+      "chmod 0600"
+    )
   }
 
   /// Atomically writes a VM configuration with 0600 permissions.

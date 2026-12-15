@@ -4,7 +4,7 @@ import VetroCore
 /// User actions originating from a VM row or context menu.
 enum VMAction {
   case open, pause, resume, shutDown, forceStop, copyIP, settings, showInFinder,
-    delete
+    duplicate, delete
 }
 
 /// Canonical VM quick-action menu shared across the Manager `⋯` button and
@@ -36,6 +36,11 @@ struct VMQuickActionsMenuContent: View {
     Button("Settings…", systemImage: "gearshape") { onAction(vm, .settings) }
     Button("Show in Finder", systemImage: "folder") {
       onAction(vm, .showInFinder)
+    }
+    if vm.canDuplicate {
+      Button("Duplicate", systemImage: "plus.square.on.square") {
+        onAction(vm, .duplicate)
+      }
     }
 
     Divider()

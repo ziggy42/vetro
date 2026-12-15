@@ -78,6 +78,7 @@ enum CLICommand: Sendable, Equatable {
   case list
   case info(identifier: String)
   case create(CreateVMParams)
+  case clone(identifier: String, name: String?)
   case set(identifier: String, params: UpdateVMParams)
   case start(identifier: String)
   case shell(identifier: String)
@@ -109,6 +110,7 @@ enum CLIParser: Sendable {
       list                               List all virtual machines
       info <name|emoji|id>               Show details for a machine
       create <name> --iso <path>         Create a new machine
+      clone <name|emoji|id> [--name <n>] Instantly copy a stopped machine
       set <name|emoji|id> [options]      Update a machine's settings
       start <name|emoji|id>              Start in Vetro.app (launches if needed)
       shell <name|emoji|id>              Attach native terminal to VM console
@@ -221,6 +223,8 @@ enum CLIParser: Sendable {
       command = .info(identifier: try parseIdentifier(rest, command: "info"))
     case "create":
       command = .create(try parseCreate(rest))
+    case "clone":
+      command = try parseClone(rest)
     case "set":
       let (id, params) = try parseSet(rest)
       command = .set(identifier: id, params: params)
@@ -327,6 +331,22 @@ enum CLIParser: Sendable {
       }
       positional = arg
     }
+  }
+
+  private static func parseClone(_ args: [String]) throws -> CLICommand {
+    var reader = ArgReader(args, command: "clone")
+    var name: String?
+    while let arg = reader.next() {
+      if arg == "--name" {
+        name = try reader.value(arg)
+      } else {
+        try reader.positional(arg)
+      }
+    }
+    guard let id = reader.positional else {
+      throw CLIUsageError("usage: vetro clone <name|id> [--name <name>]")
+    }
+    return .clone(identifier: id, name: name)
   }
 
   private static func parseCreate(_ args: [String]) throws -> CreateVMParams {
