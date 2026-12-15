@@ -21,7 +21,7 @@ struct VMQuickActionsMenuContent: View {
       Button("Resume", systemImage: "play.fill") { onAction(vm, .resume) }
     }
 
-    if vm.isBusy {
+    if vm.state.isBusy {
       Button("Force Stop", systemImage: "stop.circle") {
         onAction(vm, .forceStop)
       }
@@ -37,7 +37,7 @@ struct VMQuickActionsMenuContent: View {
     Button("Show in Finder", systemImage: "folder") {
       onAction(vm, .showInFinder)
     }
-    if vm.canDuplicate {
+    if !vm.state.isBusy {
       Button("Duplicate", systemImage: "plus.square.on.square") {
         onAction(vm, .duplicate)
       }
@@ -63,7 +63,7 @@ struct VMRowView: View {
 
   private var isDark: Bool { colorScheme == .dark }
   private var isRunning: Bool { vm.state == .running }
-  private var isActive: Bool { vm.isBusy }
+  private var isBusy: Bool { vm.state.isBusy }
 
   var body: some View {
     let pillShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -136,19 +136,19 @@ struct VMRowView: View {
     ZStack {
       if isRunning {
         shape.fill(Color.green.opacity(isDark ? 0.11 : 0.08))
-      } else if isActive {
+      } else if isBusy {
         shape.fill(Color.orange.opacity(isDark ? 0.11 : 0.08))
       }
       if isSelected {
         shape.fill(
           Color.primary.opacity(
-            isActive ? (isDark ? 0.03 : 0.025) : (isDark ? 0.08 : 0.055)
+            isBusy ? (isDark ? 0.03 : 0.025) : (isDark ? 0.08 : 0.055)
           )
         )
       } else if isHovered {
         shape.fill(
           Color.primary.opacity(
-            isActive ? (isDark ? 0.03 : 0.025) : (isDark ? 0.055 : 0.04)
+            isBusy ? (isDark ? 0.03 : 0.025) : (isDark ? 0.055 : 0.04)
           )
         )
       }
@@ -159,7 +159,7 @@ struct VMRowView: View {
   private var squircleBadge: some View {
     let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
     let surface = isDark ? VetroTheme.rgb(0.133, 0.149, 0.188) : Color.white
-    let activeColor: Color? = isRunning ? .green : (isActive ? .orange : nil)
+    let activeColor: Color? = isRunning ? .green : (isBusy ? .orange : nil)
     let rim: [Color] =
       if let activeColor {
         [activeColor.opacity(0.45), activeColor.opacity(0.22)]
@@ -198,7 +198,7 @@ struct VMRowView: View {
   /// stopped, solid blue while active.
   @ViewBuilder
   private var primaryActionButton: some View {
-    let isProminent = isActive || isHovered
+    let isProminent = isBusy || isHovered
     let fillColor =
       isProminent
       ? Color.accentColor

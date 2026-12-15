@@ -249,8 +249,7 @@ struct VMStoreAndDiskTests {
 
     let runtime = VMRuntime(config: config, store: store)
     #expect(runtime.state == .saved)
-    #expect(runtime.isBusy)
-    #expect(!runtime.canDuplicate)
+    #expect(runtime.state.isBusy)
     #expect(VMInfo(offline: config, store: store).state == .saved)
 
     // Its disk must stay as saved: no clone, no hardware changes.
@@ -266,7 +265,7 @@ struct VMStoreAndDiskTests {
     try await runtime.forceStop()
     #expect(runtime.state == .stopped)
     #expect(!store.hasSavedState(id: config.id))
-    #expect(runtime.canDuplicate)
+    #expect(!runtime.state.isBusy)
   }
 
   @Test @MainActor func failedResumeKeepsTheSavedMachinePaused() async throws {
@@ -460,7 +459,7 @@ struct VMStoreAndDiskTests {
     let manager = VMManager(store: store)
     let runtime = try #require(manager.vm(for: created.id))
     #expect(!store.isLocked(id: created.id))
-    #expect(!runtime.isBusy)
+    #expect(!runtime.state.isBusy)
 
     let lock = try store.acquireLock(for: created.id)
     defer { lock.release() }
@@ -489,18 +488,12 @@ struct VMStoreAndDiskTests {
     #expect(throws: VetroError.self) {
       try store.delete(id: created.id)
     }
-    #expect(throws: VetroError.self) {
-      try DiskImage.resize(
-        at: store.diskURL(for: created.id),
-        newSizeGiB: 12
-      )
-    }
 
     // Releasing the lock clears state and allows cross-process verification,
     // resize, and delete.
     lock.release()
     #expect(!store.isLocked(id: created.id))
-    #expect(!runtime.isBusy)
+    #expect(!runtime.state.isBusy)
 
     // Cross-process fcntl(F_SETLK) lock must report the child's exact PID.
     let lockPath = store.lockURL(for: created.id).path

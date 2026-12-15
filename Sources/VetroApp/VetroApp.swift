@@ -30,9 +30,9 @@ final class WorkspaceCoordinator {
   var queuedDeleteAfterSettings: VMRuntime?
   var alertError: String?
   var isManagerAttached = false
-  var onRevealMainWindow: (() -> Void)?
-  var onOpenConsoleWindow: ((UUID) -> Void)?
-  var pendingConsoleVMID: UUID?
+  /// Captured by `VetroCommands`, whose menus exist from launch, so the
+  /// Dock can open windows even when none are on screen.
+  @ObservationIgnored var openWindow: OpenWindowAction?
 
   private var pendingPresentation: PendingManagerPresentation?
 
@@ -51,38 +51,13 @@ final class WorkspaceCoordinator {
 
   func revealMainWindow() {
     NSApp.activate()
-    if let onRevealMainWindow {
-      onRevealMainWindow()
-    } else {
-      _ = triggerShowMachinesMenuItem(in: NSApp.mainMenu)
-    }
+    openWindow?(id: "main")
   }
 
   func openConsoleWindow(for vm: VMRuntime) {
     NSApp.activate()
     startOrResumeIfNeeded(vm)
-    if let onOpenConsoleWindow {
-      onOpenConsoleWindow(vm.id)
-    } else {
-      pendingConsoleVMID = vm.id
-      revealMainWindow()
-    }
-  }
-
-  private func triggerShowMachinesMenuItem(in menu: NSMenu?) -> Bool {
-    guard let menu else { return false }
-    menu.delegate?.menuNeedsUpdate?(menu)
-    menu.update()
-    for (index, item) in menu.items.enumerated() {
-      if item.title == "Show Machines" {
-        menu.performActionForItem(at: index)
-        return true
-      }
-      if triggerShowMachinesMenuItem(in: item.submenu) {
-        return true
-      }
-    }
-    return false
+    openWindow?(value: vm.id)
   }
 
   func requestManagerPresentation(
@@ -207,7 +182,7 @@ final class WorkspaceCoordinator {
   /// Like Finder's Duplicate, selects the copy so ⌘, renames it and
   /// Return starts it.
   func duplicateVM(_ vm: VMRuntime) {
-    guard vm.canDuplicate else { return }
+    guard !vm.state.isBusy else { return }
     do {
       selectedVMID = try manager.duplicateVM(id: vm.id).id
     } catch {
@@ -301,8 +276,8 @@ final class VetroAppDelegate: NSObject, NSApplicationDelegate {
 
   func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
     let menu = NSMenu()
-    let activeVMs = manager.vms.filter { $0.isBusy }
-    let stoppedVMs = manager.vms.filter { !$0.isBusy }
+    let activeVMs = manager.vms.filter { $0.state.isBusy }
+    let stoppedVMs = manager.vms.filter { !$0.state.isBusy }
 
     for vm in activeVMs {
       let item = NSMenuItem(
@@ -703,6 +678,7 @@ struct VetroCommands: Commands {
   @Environment(\.openWindow) private var openWindow
 
   var body: some Commands {
+    let _ = shareOpenWindow()
     CommandGroup(replacing: .appInfo) {
       Button("About Vetro", action: showAboutPanel)
     }
@@ -765,9 +741,12 @@ struct VetroCommands: Commands {
   }
 
   @MainActor
+  private func shareOpenWindow() {
+    coordinator.openWindow = openWindow
+  }
+
+  @MainActor
   private func revealManager() {
-    coordinator.onRevealMainWindow = { openWindow(id: "main") }
-    coordinator.onOpenConsoleWindow = { openWindow(value: $0) }
     NSApp.activate()
     openWindow(id: "main")
   }
@@ -863,14 +842,8 @@ struct ManagerWindowView: View {
       }
     }
     .onAppear {
-      coordinator.onRevealMainWindow = { openWindow(id: "main") }
-      coordinator.onOpenConsoleWindow = { openWindow(value: $0) }
       coordinator.isManagerAttached = true
       coordinator.flushPendingPresentation()
-      if let id = coordinator.pendingConsoleVMID {
-        coordinator.pendingConsoleVMID = nil
-        openWindow(value: id)
-      }
     }
     .onDisappear {
       coordinator.isManagerAttached = false
@@ -901,7 +874,7 @@ struct ManagerWindowView: View {
           !manager.vms.isEmpty && !coordinator.hasOpenManagerModal,
         canDeleteSelected:
           coordinator.selectedVM != nil && !coordinator.hasOpenManagerModal,
-        canDuplicateSelected: (coordinator.selectedVM?.canDuplicate ?? false)
+        canDuplicateSelected: !(coordinator.selectedVM?.state.isBusy ?? true)
           && !coordinator.hasOpenManagerModal
       )
     )
@@ -999,10 +972,6 @@ struct ConsoleWindowView: View {
         onTransitionChanged: { isTransitioningFullScreen = $0 }
       )
     )
-    .onAppear {
-      coordinator.onRevealMainWindow = { openWindow(id: "main") }
-      coordinator.onOpenConsoleWindow = { openWindow(value: $0) }
-    }
     .onChange(of: vm == nil, initial: true) { _, isMissing in
       if isMissing { dismiss() }
     }

@@ -17,7 +17,7 @@ struct VMSettingsSheet: View {
   @State private var errorMessage: String?
 
   private var isLocked: Bool {
-    vm.isBusy
+    vm.state.isBusy
   }
 
   init(

@@ -31,7 +31,7 @@ public enum VZConfigBuilder: Sendable {
 
   /// Builds a `VZVirtualMachineConfiguration` after running all Vetro security
   /// and path validations, without invoking `vzConfig.validate()`.
-  public static func buildUnvalidated(
+  static func buildUnvalidated(
     for config: VMConfig,
     store: VMStore,
     serialConsole: SerialConsole? = nil

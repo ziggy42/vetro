@@ -24,8 +24,7 @@ struct CreateVMParams: Sendable, Equatable {
     if let diskSizeGiB { cfg.diskSizeGiB = diskSizeGiB }
     if let clipboardSharing { cfg.security.clipboardSharing = clipboardSharing }
     if let networkMode { cfg.security.networkMode = networkMode }
-    try SecurityValidator.validateConfig(cfg)
-    return cfg
+    return cfg  // `VMStore.create` validates it.
   }
 }
 
