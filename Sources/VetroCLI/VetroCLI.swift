@@ -475,7 +475,6 @@ struct VetroCLI {
       identifier: identifier,
       in: try store.loadAll()
     )
-    if store.isLocked(id: cfg.id) { throw VetroError.inUse(cfg.name) }
     try openAppAndSend(
       .start,
       to: cfg,
@@ -501,6 +500,8 @@ struct VetroCLI {
     launchApp: (URL, URL) throws -> Void = launchCompanionApp,
     waitTimeout: Duration = .seconds(15)
   ) throws {
+    // Fail before launching anything if another process holds it.
+    if store.isLocked(id: cfg.id) { throw VetroError.inUse(cfg.name) }
     guard let appURL = resolveApp() else {
       throw VetroError.operation("Vetro.app not found. Open Vetro.app first.")
     }
