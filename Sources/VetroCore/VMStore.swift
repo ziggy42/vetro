@@ -320,7 +320,7 @@ public final class VMStore: Sendable {
     let lock: VMLock
     do {
       lock = try acquireLock(for: sourceID)
-    } catch {
+    } catch VetroError.inUse {
       let source = try load(id: sourceID)
       throw VetroError.alreadyRunning(
         "Shut down \(source.name) before duplicating it."

@@ -188,6 +188,29 @@ struct VMStoreAndDiskTests {
     #expect(try store.loadAll().count == 1)
   }
 
+  @Test func cloneReportsLockErrorsThatAreNotContention() throws {
+    let (tempDir, store) = makeTempStore()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    var input = VMConfig.makeDefault(name: "Odd Lock")
+    input.diskSizeGiB = 10
+    let source = try store.create(input)
+    let lockURL = store.lockURL(for: source.id)
+    try? FileManager.default.removeItem(at: lockURL)
+    try FileManager.default.createSymbolicLink(
+      at: lockURL,
+      withDestinationURL: tempDir.appendingPathComponent("elsewhere")
+    )
+
+    do {
+      _ = try store.clone(id: source.id)
+      Issue.record("clone should fail")
+    } catch let error as VetroError {
+      guard case .alreadyRunning = error else { return }
+      Issue.record("a broken lock file must not read as a running machine")
+    }
+  }
+
   @Test func cloneRefusesRunningSource() throws {
     let (tempDir, store) = makeTempStore()
     defer { try? FileManager.default.removeItem(at: tempDir) }

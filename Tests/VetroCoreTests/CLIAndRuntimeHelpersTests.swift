@@ -223,6 +223,10 @@ struct CLIAndRuntimeHelpersTests {
     #expect(
       throws: VetroError.inUse("Arch")
     ) { try stop() }
+    #expect(
+      VetroError.inUse("Arch").localizedDescription
+        == "Arch is in use by another process"
+    )
   }
 
   @Test func stopWithoutAppDiscardsSavedStateOnlyWhenForced() throws {
