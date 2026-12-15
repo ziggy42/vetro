@@ -330,14 +330,14 @@ public final class VMRuntime: NSObject, Identifiable {
       || normalized.displayHeight != config.displayHeight
       || normalized.security != config.security || isoChanged
 
-    if hardwareChanged, state.isActive || store.hasSavedState(id: id) {
-      throw mustShutDownError
-    }
+    if hardwareChanged, state.isActive { throw mustShutDownError }
     // Held across the resize and save, so no other process starts it midway.
     let lock =
       hardwareChanged
       ? try store.acquireLock(for: id, name: config.name) : nil
     defer { lock?.release() }
+    // Checked under the lock: a save may have finished just before it.
+    if hardwareChanged, store.hasSavedState(id: id) { throw mustShutDownError }
     if normalized.diskSizeGiB != config.diskSizeGiB {
       try DiskImage.resize(
         at: store.diskURL(for: id),

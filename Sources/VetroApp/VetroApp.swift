@@ -60,16 +60,12 @@ final class WorkspaceCoordinator {
     openWindow?(value: vm.id)
   }
 
-  func requestManagerPresentation(
-    _ presentation: PendingManagerPresentation,
-    revealManager: () -> Void
-  ) {
+  func requestManagerPresentation(_ presentation: PendingManagerPresentation) {
+    revealMainWindow()
     if isManagerAttached {
-      revealManager()
       apply(presentation)
     } else {
       pendingPresentation = presentation
-      revealManager()
     }
   }
 
@@ -144,8 +140,7 @@ final class WorkspaceCoordinator {
   func handleAction(
     _ vm: VMRuntime,
     _ action: VMAction,
-    openConsole: (UUID) -> Void,
-    revealManager: () -> Void = {}
+    openConsole: (UUID) -> Void
   ) {
     switch action {
     case .open:
@@ -167,7 +162,7 @@ final class WorkspaceCoordinator {
         VetroTheme.copyToPasteboard(ip)
       }
     case .settings:
-      requestManagerPresentation(.settings(vm), revealManager: revealManager)
+      requestManagerPresentation(.settings(vm))
     case .showInFinder:
       NSWorkspace.shared.activateFileViewerSelecting([
         manager.store.vmDirectory(for: vm.id)
@@ -175,7 +170,7 @@ final class WorkspaceCoordinator {
     case .duplicate:
       duplicateVM(vm)
     case .delete:
-      requestManagerPresentation(.delete(vm), revealManager: revealManager)
+      requestManagerPresentation(.delete(vm))
     }
   }
 
@@ -329,9 +324,7 @@ final class VetroAppDelegate: NSObject, NSApplicationDelegate {
   }
 
   @objc private func newMachineFromDock(_ sender: NSMenuItem) {
-    coordinator.requestManagerPresentation(.newMachine()) {
-      coordinator.revealMainWindow()
-    }
+    coordinator.requestManagerPresentation(.newMachine())
   }
 
   func applicationWillTerminate(_ notification: Notification) {
@@ -684,9 +677,7 @@ struct VetroCommands: Commands {
     }
     CommandGroup(replacing: .newItem) {
       Button("New Machine…") {
-        coordinator.requestManagerPresentation(.newMachine()) {
-          revealManager()
-        }
+        coordinator.requestManagerPresentation(.newMachine())
       }
       .keyboardShortcut("n", modifiers: .command)
       .disabled(
@@ -700,9 +691,7 @@ struct VetroCommands: Commands {
         } else if let vm = coordinator.selectedVM
           ?? coordinator.manager.vms.first
         {
-          coordinator.requestManagerPresentation(.settings(vm)) {
-            revealManager()
-          }
+          coordinator.requestManagerPresentation(.settings(vm))
         }
       }
       .keyboardShortcut(",", modifiers: .command)
@@ -724,7 +713,7 @@ struct VetroCommands: Commands {
       .disabled(!(actions?.canDeleteSelected ?? false))
     }
     CommandGroup(before: .windowList) {
-      Button("Show Machines", action: revealManager)
+      Button("Show Machines", action: coordinator.revealMainWindow)
         .keyboardShortcut("0", modifiers: .command)
       Divider()
     }
@@ -743,12 +732,6 @@ struct VetroCommands: Commands {
   @MainActor
   private func shareOpenWindow() {
     coordinator.openWindow = openWindow
-  }
-
-  @MainActor
-  private func revealManager() {
-    NSApp.activate()
-    openWindow(id: "main")
   }
 
   @MainActor
@@ -916,7 +899,6 @@ struct ConsoleWindowView: View {
   let coordinator: WorkspaceCoordinator
 
   @Environment(\.dismiss) private var dismiss
-  @Environment(\.openWindow) private var openWindow
   @State private var isFullScreen = false
   @State private var isTransitioningFullScreen = false
   @State private var showSettings = false

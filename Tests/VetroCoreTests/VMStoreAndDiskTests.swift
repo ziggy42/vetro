@@ -508,9 +508,18 @@ struct VMStoreAndDiskTests {
     #expect(runtime.state == .stopped)
     var modified = runtime.config
     modified.cpuCount = max(1, modified.cpuCount == 1 ? 2 : 1)
-    #expect(throws: VetroError.self) {
+    #expect(throws: VetroError.inUse("Locked Box")) {
       try runtime.updateConfig(modified)
     }
+    var grown = runtime.config
+    grown.diskSizeGiB = 12
+    #expect(throws: VetroError.inUse("Locked Box")) {
+      try runtime.updateConfig(grown)
+    }
+    let diskAttrs = try FileManager.default.attributesOfItem(
+      atPath: store.diskURL(for: created.id).path
+    )
+    #expect((diskAttrs[.size] as? NSNumber)?.int64Value == 10 << 30)
     #expect(throws: VetroError.self) {
       _ = try store.acquireLock(for: created.id)
     }
