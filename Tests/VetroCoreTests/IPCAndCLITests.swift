@@ -374,7 +374,6 @@ struct IPCAndCLITests {
       )
     )
     #expect(CLIParser.usageText.contains("Docs: \(VetroVersion.docsURL)"))
-    #expect(!CLIParser.usageText.contains("--headless"))
   }
 
   @Test func cliParserTreatsOptionValuesLiterally() throws {

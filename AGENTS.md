@@ -21,7 +21,8 @@
   toolchains never break user source builds): compiles `Resources/AppIcon.png`
   into `AppIcon.icns` via built-in `sips` + `iconutil`, bundles `vetro` inside
   `build/Vetro.app/Contents/Helpers/vetro` (and sibling `build/vetro`), and
-  ad-hoc signs inside-out with `Vetro.entitlements`.
+  ad-hoc signs inside-out, giving `Vetro.entitlements` to `Vetro.app` only
+  (the CLI never runs a machine).
 - Package GitHub Release artifacts (`Vetro-<version>-arm64.dmg`, `.zip`,
   `SHA256SUMS.txt`) with `make release` (`./scripts/release.sh`).
 

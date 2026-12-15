@@ -104,13 +104,7 @@ public final class VMRuntime: NSObject, Identifiable {
       )
     }
 
-    let acquired: VMLock
-    do {
-      acquired = try store.acquireLock(for: id)
-    } catch {
-      guard store.isLocked(id: id) else { throw error }
-      throw VetroError.operation("\(config.name) is in use by another process")
-    }
+    let acquired = try store.acquireLock(for: id, name: config.name)
 
     lastError = nil
     ipAddress = nil
@@ -304,11 +298,7 @@ public final class VMRuntime: NSObject, Identifiable {
           "stop the VM before changing hardware or security settings"
         )
       }
-      if store.isLocked(id: id) {
-        throw VetroError.operation(
-          "\(config.name) is in use by another process"
-        )
-      }
+      if store.isLocked(id: id) { throw VetroError.inUse(config.name) }
     }
     if normalized.diskSizeGiB != config.diskSizeGiB {
       try DiskImage.resize(

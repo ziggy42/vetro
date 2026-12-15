@@ -198,6 +198,11 @@ public enum VMState: String, Codable, Sendable, Hashable {
 
 /// Typed errors surfaced by VetroCore operations.
 public enum VetroError: LocalizedError, Sendable, Equatable {
+  /// Another process holds the machine's lock.
+  public static func inUse(_ name: String) -> VetroError {
+    .operation("\(name) is in use by another process")
+  }
+
   case validation(String)
   case unsupportedArchitecture(String)
   case ambiguousVMName(String)
