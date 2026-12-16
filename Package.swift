@@ -25,13 +25,15 @@ let package = Package(
     .target(
       name: "VetroCore",
       linkerSettings: [
-        .linkedFramework("Virtualization")
+        .linkedFramework("AVFoundation"),
+        .linkedFramework("Virtualization"),
       ]
     ),
     .executableTarget(
       name: "VetroApp",
       dependencies: ["VetroCore"],
       linkerSettings: [
+        .linkedFramework("AVFoundation"),
         .linkedFramework("Virtualization"),
         .linkedFramework("SwiftUI"),
         .linkedFramework("AppKit"),

@@ -1,3 +1,4 @@
+import AVFoundation
 import AppKit
 import Observation
 import SwiftUI
@@ -35,6 +36,7 @@ final class WorkspaceCoordinator {
   @ObservationIgnored var openWindow: OpenWindowAction?
 
   private var pendingPresentation: PendingManagerPresentation?
+  @ObservationIgnored private var pendingMicPrompts: Set<UUID> = []
 
   init(manager: VMManager) {
     self.manager = manager
@@ -56,8 +58,9 @@ final class WorkspaceCoordinator {
 
   func openConsoleWindow(for vm: VMRuntime) {
     NSApp.activate()
-    startOrResumeIfNeeded(vm)
-    openWindow?(value: vm.id)
+    launchAndOpen(vm) { [weak self] id in
+      self?.openWindow?(value: id)
+    }
   }
 
   /// Queued before revealing, so a manager appearing right away flushes it.
@@ -122,33 +125,54 @@ final class WorkspaceCoordinator {
     }
   }
 
-  func startOrResumeIfNeeded(_ vm: VMRuntime) {
+  func launchAndOpen(
+    _ vm: VMRuntime,
+    openConsole: @escaping @MainActor (UUID) -> Void
+  ) {
     switch vm.state {
-    case .paused, .saved:
-      run(for: vm, when: [.paused, .saved]) { try await vm.resume() }
-    case .stopped, .error:
-      run(for: vm, when: [.stopped, .error]) {
-        try await vm.start()
+    case .paused:
+      run(for: vm, when: [.paused]) { try await vm.resume() }
+      openConsole(vm.id)
+    case .stopped, .error, .saved:
+      if !vm.config.security.microphoneEnabled
+        || AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+      {
+        run(for: vm, when: [.stopped, .error, .saved]) { try await vm.start() }
+        openConsole(vm.id)
+        return
+      }
+      guard pendingMicPrompts.insert(vm.id).inserted else { return }
+      let initialState = vm.state
+      Task { @MainActor in
+        defer { pendingMicPrompts.remove(vm.id) }
+        let granted = await AVCaptureDevice.requestAccess(for: .audio)
+        guard !manager.isQuitting, manager.vm(for: vm.id) === vm,
+          vm.state == initialState
+        else {
+          return
+        }
+        if granted { openConsole(vm.id) }
+        do {
+          try await vm.start()
+        } catch {
+          presentError(error.localizedDescription)
+        }
       }
     default:
-      break
+      openConsole(vm.id)
     }
   }
 
   func handleAction(
     _ vm: VMRuntime,
     _ action: VMAction,
-    openConsole: (UUID) -> Void
+    openConsole: @escaping @MainActor (UUID) -> Void
   ) {
     switch action {
-    case .open:
-      startOrResumeIfNeeded(vm)
-      openConsole(vm.id)
+    case .open, .resume:
+      launchAndOpen(vm, openConsole: openConsole)
     case .pause:
       run(for: vm, when: [.running]) { try await vm.pause() }
-    case .resume:
-      run(for: vm, when: [.paused, .saved]) { try await vm.resume() }
-      openConsole(vm.id)
     case .shutDown:
       do { try vm.requestStop() } catch {
         presentError(error.localizedDescription)
@@ -862,8 +886,7 @@ struct ManagerWindowView: View {
     .sheet(item: $coordinator.newMachineRequest) { request in
       NewVMSheet(manager: manager, initialISOPath: request.initialISOURL) {
         vm in
-        coordinator.startOrResumeIfNeeded(vm)
-        openWindow(value: vm.id)
+        coordinator.launchAndOpen(vm) { openWindow(value: $0) }
       }
     }
     .sheet(

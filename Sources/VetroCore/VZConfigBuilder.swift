@@ -79,22 +79,24 @@ public enum VZConfigBuilder: Sendable {
       vzConfig.networkDevices = []
     }
 
-    var streams: [VZVirtioSoundDeviceStreamConfiguration] = []
+    // Separate output and input virtio-snd devices: Linux PipeWire often binds
+    // a combined duplex device to an output-only profile, dropping capture.
+    var audioDevices: [VZAudioDeviceConfiguration] = []
     if config.security.audioOutputEnabled {
-      let out = VZVirtioSoundDeviceOutputStreamConfiguration()
-      out.sink = VZHostAudioOutputStreamSink()
-      streams.append(out)
+      let output = VZVirtioSoundDeviceOutputStreamConfiguration()
+      output.sink = VZHostAudioOutputStreamSink()
+      let device = VZVirtioSoundDeviceConfiguration()
+      device.streams = [output]
+      audioDevices.append(device)
     }
     if config.security.microphoneEnabled {
-      let mic = VZVirtioSoundDeviceInputStreamConfiguration()
-      mic.source = VZHostAudioInputStreamSource()
-      streams.append(mic)
+      let input = VZVirtioSoundDeviceInputStreamConfiguration()
+      input.source = VZHostAudioInputStreamSource()
+      let device = VZVirtioSoundDeviceConfiguration()
+      device.streams = [input]
+      audioDevices.append(device)
     }
-    if !streams.isEmpty {
-      let sound = VZVirtioSoundDeviceConfiguration()
-      sound.streams = streams
-      vzConfig.audioDevices = [sound]
-    }
+    vzConfig.audioDevices = audioDevices
 
     vzConfig.directorySharingDevices = try buildDirectorySharingDevices(
       for: config,

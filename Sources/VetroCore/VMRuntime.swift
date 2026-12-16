@@ -1,3 +1,4 @@
+import AVFoundation
 import Darwin
 import Foundation
 import Observation
@@ -19,6 +20,7 @@ public final class VMRuntime: NSObject, Identifiable {
   public private(set) var canSaveState: Bool = false
 
   private let store: VMStore
+  private let microphoneStatus: @Sendable () -> AVAuthorizationStatus
   @ObservationIgnored private var shutdownHintTask: Task<Void, Never>?
   @ObservationIgnored private var vmLock: VMLock?
   @ObservationIgnored private var ipRefreshTask: Task<Void, Never>?
@@ -83,10 +85,23 @@ public final class VMRuntime: NSObject, Identifiable {
     }
   }
 
-  public init(config: VMConfig, store: VMStore) {
+  public convenience init(config: VMConfig, store: VMStore) {
+    self.init(
+      config: config,
+      store: store,
+      microphoneStatus: { AVCaptureDevice.authorizationStatus(for: .audio) }
+    )
+  }
+
+  internal init(
+    config: VMConfig,
+    store: VMStore,
+    microphoneStatus: @escaping @Sendable () -> AVAuthorizationStatus
+  ) {
     self.id = config.id
     self.config = config
     self.store = store
+    self.microphoneStatus = microphoneStatus
     super.init()
     if store.hasSavedState(id: id) { state = .saved }
   }
@@ -105,6 +120,9 @@ public final class VMRuntime: NSObject, Identifiable {
       throw VetroError.operation(
         "cannot start VM while in \(state.displayName) state"
       )
+    }
+    if config.security.microphoneEnabled {
+      try ensureMicrophoneAuthorized(restoring: store.hasSavedState(id: id))
     }
     let acquired = try store.acquireLock(for: id, name: config.name)
     // Decided under the lock, so nothing can discard the file in between.
@@ -449,6 +467,38 @@ public final class VMRuntime: NSObject, Identifiable {
   }
 
   // MARK: - Private helpers
+
+  private func ensureMicrophoneAuthorized(restoring: Bool) throws {
+    let fallback =
+      restoring
+      ? "force stop \(config.name) and disable Microphone in machine Settings"
+      : "disable Microphone in machine Settings"
+    switch microphoneStatus() {
+    case .authorized:
+      return
+    case .notDetermined:
+      throw VetroError.operation(
+        "Microphone access has not been granted yet. Open Vetro and start "
+          + "\(config.name) to allow microphone access, or \(fallback)."
+      )
+    case .restricted:
+      throw VetroError.operation(
+        "Microphone access is restricted on this Mac. "
+          + "To start without it, \(fallback)."
+      )
+    case .denied:
+      throw VetroError.operation(
+        "Microphone access was denied. Enable Vetro in "
+          + "System Settings → Privacy & Security → Microphone "
+          + "(after updating Vetro, toggle it off and on again), "
+          + "or \(fallback)."
+      )
+    @unknown default:
+      throw VetroError.operation(
+        "Microphone access is unavailable. To start without it, \(fallback)."
+      )
+    }
+  }
 
   internal static func waitUntilInactive(
     _ vms: [VMRuntime],
