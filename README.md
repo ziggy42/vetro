@@ -11,7 +11,7 @@ Run Linux VMs on macOS, as simple as possible.
 
 This is feature complete, for me. If you need more, fork it.
 
-![Vetro Manager and a running ARM64 Ubuntu desktop](docs/images/hero.png)
+![Vetro Manager and an agent running inside the agents park VM](docs/images/hero.png)
 
 ## Install
 
