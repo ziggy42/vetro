@@ -30,29 +30,45 @@ internal struct MicrophoneAuthorizer: Sendable {
     }
   )
 
-  func ensureAuthorized() async throws {
+  func ensureAuthorized(
+    vmName: String,
+    restoring: Bool,
+    allowPrompt: Bool
+  ) async throws {
+    let fallback =
+      restoring
+      ? "force stop \(vmName) and disable Microphone in machine Settings"
+      : "disable Microphone in machine Settings"
     switch status() {
     case .authorized:
       return
     case .notDetermined:
+      guard allowPrompt else {
+        throw VetroError.operation(
+          "Microphone access has not been granted yet. Open Vetro and start "
+            + "\(vmName) to allow microphone access, or \(fallback)."
+        )
+      }
       if await request() { return }
-      throw Self.deniedError
+      throw Self.deniedError(fallback: fallback)
     case .denied:
-      throw Self.deniedError
+      throw Self.deniedError(fallback: fallback)
     case .restricted:
       throw VetroError.operation(
         "Microphone access is restricted on this Mac. "
-          + "Disable Microphone in machine Settings to start without it."
+          + "To start without it, \(fallback)."
       )
     }
   }
 
-  private static let deniedError = VetroError.operation(
-    "Microphone access was denied. Enable Vetro in "
-      + "System Settings → Privacy & Security → Microphone "
-      + "(after updating Vetro, toggle it off and on again), "
-      + "or disable Microphone in machine Settings."
-  )
+  private static func deniedError(fallback: String) -> VetroError {
+    VetroError.operation(
+      "Microphone access was denied. Enable Vetro in "
+        + "System Settings → Privacy & Security → Microphone "
+        + "(after updating Vetro, toggle it off and on again), "
+        + "or \(fallback)."
+    )
+  }
 }
 
 /// Observable lifecycle controller for a single virtual machine.
@@ -162,7 +178,7 @@ public final class VMRuntime: NSObject, Identifiable {
   }
 
   /// Boots the machine, or resumes it where it left off when it was saved.
-  public func start() async throws {
+  public func start(allowMicrophonePrompt: Bool = true) async throws {
     guard state == .stopped || state == .error || state == .saved else {
       throw VetroError.operation(
         "cannot start VM while in \(state.displayName) state"
@@ -185,8 +201,16 @@ public final class VMRuntime: NSObject, Identifiable {
     var console: SerialConsole?
     do {
       if config.security.microphoneEnabled {
-        try await microphoneAuthorizer.ensureAuthorized()
-        guard self.vmLock === acquired else { return }
+        try await microphoneAuthorizer.ensureAuthorized(
+          vmName: config.name,
+          restoring: restoring,
+          allowPrompt: allowMicrophonePrompt
+        )
+        guard self.vmLock === acquired else {
+          throw VetroError.operation(
+            "\(config.name) was stopped before it finished starting"
+          )
+        }
       }
       let created = try SerialConsole()
       console = created
@@ -205,7 +229,11 @@ public final class VMRuntime: NSObject, Identifiable {
       } else {
         try await vm.start()
       }
-      guard self.vmLock === acquired, self.virtualMachine === vm else { return }
+      guard self.vmLock === acquired, self.virtualMachine === vm else {
+        throw VetroError.operation(
+          "\(config.name) was stopped before it finished starting"
+        )
+      }
       state = .running
 
       var updated = config
@@ -239,8 +267,10 @@ public final class VMRuntime: NSObject, Identifiable {
     }
   }
 
-  public func resume() async throws {
-    if state == .saved { return try await start() }
+  public func resume(allowMicrophonePrompt: Bool = true) async throws {
+    if state == .saved {
+      return try await start(allowMicrophonePrompt: allowMicrophonePrompt)
+    }
     try await transition(from: .paused, through: .resuming, to: .running) {
       try await $0.resume()
     }
@@ -274,8 +304,10 @@ public final class VMRuntime: NSObject, Identifiable {
   }
 
   /// Sends a graceful ACPI shutdown request, resuming first if paused.
-  public func stopGracefully() async throws {
-    if state.isPaused { try await resume() }
+  public func stopGracefully(allowMicrophonePrompt: Bool = true) async throws {
+    if state.isPaused {
+      try await resume(allowMicrophonePrompt: allowMicrophonePrompt)
+    }
     try requestStop()
   }
 
@@ -298,6 +330,9 @@ public final class VMRuntime: NSObject, Identifiable {
       return
     }
     guard let vm = virtualMachine else {
+      if state == .resuming {
+        store.removeSavedState(id: id)
+      }
       teardown(state: .stopped, error: nil)
       return
     }

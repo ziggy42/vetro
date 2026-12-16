@@ -561,16 +561,16 @@ public final class IPCServer: @unchecked Sendable {
         let prefix: String
         switch request.command {
         case .start:
-          try await rt.start()
+          try await rt.start(allowMicrophonePrompt: false)
           prefix = "Started"
         case .pause:
           try await rt.pause()
           prefix = "Paused"
         case .resume:
-          try await rt.resume()
+          try await rt.resume(allowMicrophonePrompt: false)
           prefix = "Resumed"
         case .stop:
-          try await rt.stopGracefully()
+          try await rt.stopGracefully(allowMicrophonePrompt: false)
           prefix = "Sent shutdown signal to"
         default:
           try await rt.forceStop()
