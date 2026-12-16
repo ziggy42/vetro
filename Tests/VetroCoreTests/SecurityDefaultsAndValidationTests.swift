@@ -12,7 +12,6 @@ struct SecurityDefaultsAndValidationTests {
     #expect(security.audioOutputEnabled)
     #expect(security.networkMode == .nat)
     #expect(security.sharedFolders.isEmpty)
-    #expect(!security.hasSharedFolders)
     #expect(NetworkMode.none.isIsolated)
   }
 

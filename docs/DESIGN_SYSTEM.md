@@ -25,7 +25,7 @@ Vetro's aesthetic draws from precision optics (Leica, Braun, blown glass) and mo
 | `surface.console` | Backdrop behind `VZVirtualMachineView` | `#000000` *(always pure black)* | `#000000` |
 | `surface.overlay` | Translucent overlays over real content (paused screen, input hint) | `.regularMaterial` / `.ultraThinMaterial` | `.regularMaterial` / `.ultraThinMaterial` |
 | `text.primary` | Window titles, VM names | `.primary` (`#181A1F`) | `.primary` (`#F3F5F8`) |
-| `text.secondary` | Calm Line 2 status, host-sharing flags (`Clipboard on`, `Shared folder`, `Mic on`), form labels | `.secondary` (`#5E6470`) | `.secondary` (`#949BA8`) |
+| `text.secondary` | Calm Line 2 status, form labels | `.secondary` (`#5E6470`) | `.secondary` (`#949BA8`) |
 | `text.tertiary` | Quiet empty hints, inactive captions | `.tertiary` (`#8E95A2`) | `.tertiary` (`#636A77`) |
 | `accent.primary` | Primary CTA (`+ New Machine`, `Open`, hover `▶ Start`), native switches | System `.accentColor` (`#0071E3`) | System `.accentColor` (`#0A84FF`) |
 | `semantic.running` | Live running status dot & active squircle rim | `Color.green` | `Color.green` |
@@ -72,7 +72,7 @@ Rows live inside a centered readable column (`maxWidth: 640 pt`, zero toolbar ha
 
 Each row stays strictly **2 lines**:
 - **Line 1**: `38 × 38 pt` Optical Glass squircle + VM Name + fixed `74 × 26 pt` App-Store tinted-to-solid hover `▶ Start` / solid `Open` capsule & circular `⋯`.
-- **Line 2**: Calm status dot/text + opted-in host-sharing labels in `text.secondary` (`Clipboard on`, `Shared folder`, `Mic on`).
+- **Line 2**: Calm status dot and state text in `text.secondary`.
 
 ---
 
