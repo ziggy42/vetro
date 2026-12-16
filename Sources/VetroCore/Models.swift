@@ -169,7 +169,7 @@ public struct VMConfig: Identifiable, Codable, Sendable, Hashable {
 
   /// Creates a new configuration using host-safe defaults and secure posture.
   public static func makeDefault(
-    name: String = "Ubuntu Desktop",
+    name: String = "Machine",
     emoji: String = "🐧",
     isoPath: String? = nil
   ) -> VMConfig {

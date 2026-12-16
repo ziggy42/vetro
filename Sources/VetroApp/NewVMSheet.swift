@@ -21,6 +21,7 @@ struct NewVMSheet: View {
   @State private var security: VMSecurityConfig = .default
   @State private var errorMessage: String?
   @State private var autoSuggestedName: String?
+  @State private var autoSuggestedEmoji: String?
 
   init(
     manager: VMManager,
@@ -31,8 +32,7 @@ struct NewVMSheet: View {
     self.initialISOPath = initialISOPath
     self.onCreated = onCreated
     let base = VMConfig.makeDefault()
-    let initialName = VMStore.uniqueName(
-      base: base.name,
+    let initialName = Self.defaultMachineName(
       existing: manager.vms.map(\.config.name)
     )
     _name = State(initialValue: initialName)
@@ -41,6 +41,7 @@ struct NewVMSheet: View {
     _memoryGiB = State(initialValue: base.memoryGiB)
     _diskSizeGiB = State(initialValue: base.diskSizeGiB)
     _autoSuggestedName = State(initialValue: initialName)
+    _autoSuggestedEmoji = State(initialValue: base.emoji)
   }
 
   var body: some View {
@@ -187,21 +188,37 @@ struct NewVMSheet: View {
       selectedISOSizeText = fileSize.map {
         VetroTheme.formatBytes(Int64($0))
       }
-      let canSuggest = name == autoSuggestedName
-      if canSuggest,
-        let suggestion = Self.suggestIdentity(for: validated.lastPathComponent)
-      {
-        let unique = VMStore.uniqueName(
-          base: suggestion.name,
-          existing: manager.vms.map(\.config.name)
-        )
-        name = unique
-        emoji = suggestion.emoji
-        autoSuggestedName = unique
+      let existingNames = manager.vms.map(\.config.name)
+      let suggestion = Self.suggestIdentity(for: validated.lastPathComponent)
+      if name == autoSuggestedName {
+        let nextName =
+          if let suggestion {
+            VMStore.uniqueName(base: suggestion.name, existing: existingNames)
+          } else {
+            Self.defaultMachineName(existing: existingNames)
+          }
+        name = nextName
+        autoSuggestedName = nextName
+      }
+      if emoji == autoSuggestedEmoji {
+        let nextEmoji = suggestion?.emoji ?? "🐧"
+        emoji = nextEmoji
+        autoSuggestedEmoji = nextEmoji
       }
     } catch {
       isoError = error.localizedDescription
     }
+  }
+
+  private static func defaultMachineName(existing: [String]) -> String {
+    let used = Set(
+      existing.map {
+        $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      }
+    )
+    var index = 1
+    while used.contains("machine \(index)") { index += 1 }
+    return "Machine \(index)"
   }
 
   /// Matches runs of letters, so `aarch64` never reads as Arch while
@@ -223,6 +240,15 @@ struct NewVMSheet: View {
     if words.contains("arch") || words.contains("archlinux") {
       return ("Arch Linux", "⚡")
     }
+    if words.contains("freebsd") { return ("FreeBSD", "😈") }
+    if words.contains("alpine") { return ("Alpine Linux", "🏔️") }
+    if words.contains("nixos") { return ("NixOS", "❄️") }
+    if words.contains("kali") { return ("Kali Linux", "🐉") }
+    if words.contains("rocky") { return ("Rocky Linux", "🪨") }
+    if words.contains("almalinux") || words.contains("alma") {
+      return ("AlmaLinux", "🐧")
+    }
+    if words.contains("opensuse") { return ("openSUSE", "🦎") }
     return nil
   }
 

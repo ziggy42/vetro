@@ -80,7 +80,7 @@ struct MachineIdentityRow: View {
             StatusCapsule(state: status)
           }
         }
-        TextField("Ubuntu Desktop", text: $name)
+        TextField("Machine Name", text: $name)
           .labelsHidden()
           .textFieldStyle(.roundedBorder)
       }
