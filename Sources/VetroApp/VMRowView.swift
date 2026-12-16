@@ -82,8 +82,6 @@ struct VMRowView: View {
           Text(vm.state.displayName)
             .font(.system(size: 11.5))
             .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .truncationMode(.tail)
         }
       }
 

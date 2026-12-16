@@ -67,7 +67,6 @@ public struct VMSecurityConfig: Codable, Sendable, Hashable {
 
   /// Standard secure defaults: clipboard, mic, and folders all OFF.
   public static let `default` = VMSecurityConfig()
-  public var hasSharedFolders: Bool { !sharedFolders.isEmpty }
 }
 
 /// Hardware resource limits reported by the host Mac.
