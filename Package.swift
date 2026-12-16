@@ -33,6 +33,7 @@ let package = Package(
       name: "VetroApp",
       dependencies: ["VetroCore"],
       linkerSettings: [
+        .linkedFramework("AVFoundation"),
         .linkedFramework("Virtualization"),
         .linkedFramework("SwiftUI"),
         .linkedFramework("AppKit"),

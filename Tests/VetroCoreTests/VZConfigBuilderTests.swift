@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Synchronization
 import Testing
@@ -319,148 +320,22 @@ struct VZConfigBuilderTests {
     #expect(runtime.state == .stopped)
   }
 
-  @Test func microphoneAuthorizerDecisions() async throws {
-    let requestCount = Mutex(0)
-    let bump: @Sendable () -> Void = {
-      requestCount.withLock { $0 += 1 }
-    }
-
-    // Already authorized succeeds without prompting.
-    let authorized = MicrophoneAuthorizer(
-      status: { .authorized },
-      request: {
-        bump()
-        return false
-      }
-    )
-    try await authorized.ensureAuthorized(
-      vmName: "Ubuntu",
-      restoring: false,
-      allowPrompt: false
-    )
-    #expect(requestCount.withLock { $0 } == 0)
-
-    // Undetermined with allowPrompt == false fails fast without prompting.
-    let noPrompt = MicrophoneAuthorizer(
-      status: { .notDetermined },
-      request: {
-        bump()
-        return true
-      }
-    )
-    do {
-      try await noPrompt.ensureAuthorized(
-        vmName: "Ubuntu",
-        restoring: false,
-        allowPrompt: false
-      )
-      Issue.record("Expected undetermined IPC start to fail fast")
-    } catch VetroError.operation(let message) {
-      #expect(message.contains("Open Vetro"))
-      #expect(!message.contains("force stop"))
-    }
-    #expect(requestCount.withLock { $0 } == 0)
-
-    // Undetermined prompts once and succeeds when granted.
-    let granted = MicrophoneAuthorizer(
-      status: { .notDetermined },
-      request: {
-        bump()
-        return true
-      }
-    )
-    try await granted.ensureAuthorized(
-      vmName: "Ubuntu",
-      restoring: false,
-      allowPrompt: true
-    )
-    #expect(requestCount.withLock { $0 } == 1)
-
-    // Undetermined prompts once and throws when refused.
-    let refused = MicrophoneAuthorizer(
-      status: { .notDetermined },
-      request: {
-        bump()
-        return false
-      }
-    )
-    do {
-      try await refused.ensureAuthorized(
-        vmName: "Ubuntu",
-        restoring: false,
-        allowPrompt: true
-      )
-      Issue.record("Expected refused microphone prompt to throw")
-    } catch VetroError.operation(let message) {
-      #expect(message.contains("System Settings"))
-      #expect(!message.contains("force stop"))
-    }
-    #expect(requestCount.withLock { $0 } == 2)
-
-    // Previously denied fails without prompting again; restoring mentions
-    // force stop since saved state blocks security edits.
-    let denied = MicrophoneAuthorizer(
-      status: { .denied },
-      request: {
-        bump()
-        return true
-      }
-    )
-    do {
-      try await denied.ensureAuthorized(
-        vmName: "Ubuntu",
-        restoring: true,
-        allowPrompt: true
-      )
-      Issue.record("Expected denied microphone access to throw")
-    } catch VetroError.operation(let message) {
-      #expect(message.contains("Microphone"))
-      #expect(message.contains("force stop"))
-    }
-    #expect(requestCount.withLock { $0 } == 2)
-
-    // Restricted fails without prompting and adapts fallback for saved VMs.
-    let restricted = MicrophoneAuthorizer(
-      status: { .restricted },
-      request: {
-        bump()
-        return true
-      }
-    )
-    do {
-      try await restricted.ensureAuthorized(
-        vmName: "Ubuntu",
-        restoring: true,
-        allowPrompt: true
-      )
-      Issue.record("Expected restricted microphone access to throw")
-    } catch VetroError.operation(let message) {
-      #expect(message.contains("restricted"))
-      #expect(message.contains("force stop"))
-    }
-    #expect(requestCount.withLock { $0 } == 2)
-  }
-
   @Test
   @MainActor
-  func startChecksMicrophoneAccessAndPreservesSavedStateOnDenial() async throws
-  {
+  func startChecksMicrophoneAuthorizationWithoutMutatingState() async throws {
     let (tempDir, store) = makeTempStore()
     defer { try? FileManager.default.removeItem(at: tempDir) }
 
-    // With microphone OFF, start() never touches the microphone authorizer.
+    // With microphone OFF, start() never queries microphone authorization.
     let statusCalls = Mutex(0)
     let defaultCfg = try store.create(VMConfig.makeDefault(name: "No Mic VM"))
     let noMicRuntime = VMRuntime(
       config: defaultCfg,
       store: store,
-      microphoneAuthorizer: MicrophoneAuthorizer(
-        status: {
-          statusCalls.withLock { $0 += 1 }
-          return .denied
-        },
-        request: { false }
-      )
+      microphoneStatus: {
+        statusCalls.withLock { $0 += 1 }
+        return .denied
+      }
     )
     do {
       try await noMicRuntime.start()
@@ -469,118 +344,52 @@ struct VZConfigBuilderTests {
       #expect(statusCalls.withLock { $0 } == 0)
     }
 
-    // With microphone ON and a saved state, denial preserves the saved memory,
-    // leaves the VM in .saved, mentions force stop, and releases the VM lock.
-    var micInput = VMConfig.makeDefault(name: "Mic Saved VM")
+    // Stopped VM with microphone ON blocks on every non-authorized status
+    // without acquiring the lock or entering .error.
+    var micInput = VMConfig.makeDefault(name: "Mic VM")
     micInput.security.microphoneEnabled = true
     let micCfg = try store.create(micInput)
-    try Data("saved".utf8).write(to: store.savedStateURL(for: micCfg.id))
 
-    let micRuntime = VMRuntime(
+    let cases: [(AVAuthorizationStatus, String)] = [
+      (.notDetermined, "Open Vetro"),
+      (.denied, "System Settings"),
+      (.restricted, "restricted"),
+    ]
+    for (authStatus, expectedSubstring) in cases {
+      let runtime = VMRuntime(
+        config: micCfg,
+        store: store,
+        microphoneStatus: { authStatus }
+      )
+      do {
+        try await runtime.start()
+        Issue.record("Expected \(authStatus) microphone status to block start")
+      } catch VetroError.operation(let message) {
+        #expect(message.contains(expectedSubstring))
+        #expect(!message.contains("force stop"))
+      }
+      #expect(runtime.state == .stopped)
+      #expect(!VMLock.isLocked(for: store.vmDirectory(for: micCfg.id)))
+    }
+
+    // Saved VM preserves its saved memory, stays .saved, and advises force stop
+    // since saved state blocks security edits.
+    try Data("saved".utf8).write(to: store.savedStateURL(for: micCfg.id))
+    let savedRuntime = VMRuntime(
       config: micCfg,
       store: store,
-      microphoneAuthorizer: MicrophoneAuthorizer(
-        status: { .denied },
-        request: { false }
-      )
+      microphoneStatus: { .denied }
     )
-    #expect(micRuntime.state == .saved)
+    #expect(savedRuntime.state == .saved)
     do {
-      try await micRuntime.start()
-      Issue.record("Expected denied microphone access to block start")
+      try await savedRuntime.resume()
+      Issue.record("Expected denied microphone status to block resume")
     } catch VetroError.operation(let message) {
-      #expect(message.contains("Microphone"))
+      #expect(message.contains("System Settings"))
       #expect(message.contains("force stop"))
     }
-    #expect(micRuntime.state == .saved)
+    #expect(savedRuntime.state == .saved)
     #expect(store.hasSavedState(id: micCfg.id))
-    #expect(!VMLock.isLocked(for: store.vmDirectory(for: micCfg.id)))
-
-    // IPC-style start (allowMicrophonePrompt: false) fails fast on
-    // .notDetermined without prompting, keeping saved state intact.
-    let ipcRequests = Mutex(0)
-    let ipcRuntime = VMRuntime(
-      config: micCfg,
-      store: store,
-      microphoneAuthorizer: MicrophoneAuthorizer(
-        status: { .notDetermined },
-        request: {
-          ipcRequests.withLock { $0 += 1 }
-          return true
-        }
-      )
-    )
-    do {
-      try await ipcRuntime.resume(allowMicrophonePrompt: false)
-      Issue.record("Expected undetermined IPC resume to fail fast")
-    } catch VetroError.operation(let message) {
-      #expect(message.contains("Open Vetro"))
-      #expect(message.contains("force stop"))
-    }
-    #expect(ipcRequests.withLock { $0 } == 0)
-    #expect(ipcRuntime.state == .saved)
-    #expect(store.hasSavedState(id: micCfg.id))
-    #expect(!VMLock.isLocked(for: store.vmDirectory(for: micCfg.id)))
-  }
-
-  @Test
-  @MainActor
-  func forceStopWhileAwaitingMicrophonePromptAbortsAndDiscardsSavedState()
-    async throws
-  {
-    let (tempDir, store) = makeTempStore()
-    defer { try? FileManager.default.removeItem(at: tempDir) }
-
-    // Resuming a saved VM while the microphone prompt is open and then calling
-    // forceStop() discards saved memory, transitions to .stopped, and makes
-    // start() throw instead of reporting success.
-    var micInput = VMConfig.makeDefault(name: "Cancelled Mic VM")
-    micInput.security.microphoneEnabled = true
-    let micCfg = try store.create(micInput)
-    try Data("saved".utf8).write(to: store.savedStateURL(for: micCfg.id))
-
-    let promptEntered = AsyncStream.makeStream(of: Void.self)
-    let promptGate = AsyncStream.makeStream(of: Bool.self)
-
-    let runtime = VMRuntime(
-      config: micCfg,
-      store: store,
-      microphoneAuthorizer: MicrophoneAuthorizer(
-        status: { .notDetermined },
-        request: {
-          promptEntered.continuation.yield()
-          for await granted in promptGate.stream {
-            return granted
-          }
-          return false
-        }
-      )
-    )
-    #expect(runtime.state == .saved)
-
-    let startTask = Task { @MainActor in
-      try await runtime.start()
-    }
-    for await _ in promptEntered.stream { break }
-    #expect(runtime.state == .resuming)
-
-    try await runtime.forceStop()
-    #expect(runtime.state == .stopped)
-    #expect(!store.hasSavedState(id: micCfg.id))
-    #expect(!VMLock.isLocked(for: store.vmDirectory(for: micCfg.id)))
-
-    promptGate.continuation.yield(true)
-    promptGate.continuation.finish()
-    do {
-      try await startTask.value
-      Issue.record("Expected aborted start to throw")
-    } catch VetroError.operation(let message) {
-      #expect(message.contains("stopped before it finished starting"))
-    }
-
-    #expect(runtime.state == .stopped)
-    #expect(runtime.virtualMachine == nil)
-    #expect(!store.hasSavedState(id: micCfg.id))
     #expect(!VMLock.isLocked(for: store.vmDirectory(for: micCfg.id)))
   }
 }
