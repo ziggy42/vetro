@@ -122,9 +122,7 @@ public final class VMRuntime: NSObject, Identifiable {
       )
     }
     if config.security.microphoneEnabled {
-      try ensureMicrophoneAuthorized(
-        restoring: state == .saved || store.hasSavedState(id: id)
-      )
+      try ensureMicrophoneAuthorized(restoring: store.hasSavedState(id: id))
     }
     let acquired = try store.acquireLock(for: id, name: config.name)
     // Decided under the lock, so nothing can discard the file in between.
@@ -471,13 +469,13 @@ public final class VMRuntime: NSObject, Identifiable {
   // MARK: - Private helpers
 
   private func ensureMicrophoneAuthorized(restoring: Bool) throws {
-    let status = microphoneStatus()
-    guard status != .authorized else { return }
     let fallback =
       restoring
       ? "force stop \(config.name) and disable Microphone in machine Settings"
       : "disable Microphone in machine Settings"
-    switch status {
+    switch microphoneStatus() {
+    case .authorized:
+      return
     case .notDetermined:
       throw VetroError.operation(
         "Microphone access has not been granted yet. Open Vetro and start "
@@ -495,8 +493,6 @@ public final class VMRuntime: NSObject, Identifiable {
           + "(after updating Vetro, toggle it off and on again), "
           + "or \(fallback)."
       )
-    case .authorized:
-      return
     @unknown default:
       throw VetroError.operation(
         "Microphone access is unavailable. To start without it, \(fallback)."

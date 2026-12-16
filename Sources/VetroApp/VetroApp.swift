@@ -146,7 +146,9 @@ final class WorkspaceCoordinator {
       Task { @MainActor in
         defer { pendingMicPrompts.remove(vm.id) }
         let granted = await AVCaptureDevice.requestAccess(for: .audio)
-        guard manager.vm(for: vm.id) === vm, vm.state == initialState else {
+        guard !manager.isQuitting, manager.vm(for: vm.id) === vm,
+          vm.state == initialState
+        else {
           return
         }
         if granted { openConsole(vm.id) }
