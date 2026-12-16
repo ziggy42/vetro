@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 import Virtualization
 
@@ -113,7 +114,7 @@ struct VZConfigBuilderTests {
     #expect(attachment.sharesClipboard)
   }
 
-  @Test func optInMicrophoneAddsInputStream() throws {
+  @Test func optInMicrophoneUsesSeparateAudioDevice() throws {
     let (tempDir, store) = makeTempStore()
     defer { try? FileManager.default.removeItem(at: tempDir) }
 
@@ -122,15 +123,55 @@ struct VZConfigBuilderTests {
     let config = try store.create(input)
 
     let vzConfig = try buildForTest(config, store: store)
-    let sound = try #require(
-      vzConfig.audioDevices.first as? VZVirtioSoundDeviceConfiguration
+    #expect(vzConfig.audioDevices.count == 2)
+
+    let outputDevice = try #require(
+      vzConfig.audioDevices[0] as? VZVirtioSoundDeviceConfiguration
     )
-    #expect(sound.streams.count == 2)
-    #expect(
-      sound.streams.contains {
-        $0 is VZVirtioSoundDeviceInputStreamConfiguration
-      }
+    #expect(outputDevice.streams.count == 1)
+    let outputStream = try #require(
+      outputDevice.streams.first
+        as? VZVirtioSoundDeviceOutputStreamConfiguration
     )
+    #expect(outputStream.sink is VZHostAudioOutputStreamSink)
+
+    let inputDevice = try #require(
+      vzConfig.audioDevices[1] as? VZVirtioSoundDeviceConfiguration
+    )
+    #expect(inputDevice.streams.count == 1)
+    let inputStream = try #require(
+      inputDevice.streams.first as? VZVirtioSoundDeviceInputStreamConfiguration
+    )
+    #expect(inputStream.source is VZHostAudioInputStreamSource)
+  }
+
+  @Test func audioDeviceConfigurationsMatchToggles() throws {
+    let (tempDir, store) = makeTempStore()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    var micOnly = VMConfig.makeDefault(name: "Mic Only VM")
+    micOnly.security.audioOutputEnabled = false
+    micOnly.security.microphoneEnabled = true
+    let micOnlyConfig = try store.create(micOnly)
+
+    let micOnlyVZ = try buildForTest(micOnlyConfig, store: store)
+    #expect(micOnlyVZ.audioDevices.count == 1)
+    let inputDevice = try #require(
+      micOnlyVZ.audioDevices.first as? VZVirtioSoundDeviceConfiguration
+    )
+    #expect(inputDevice.streams.count == 1)
+    let inputStream = try #require(
+      inputDevice.streams.first as? VZVirtioSoundDeviceInputStreamConfiguration
+    )
+    #expect(inputStream.source is VZHostAudioInputStreamSource)
+
+    var silent = VMConfig.makeDefault(name: "Silent VM")
+    silent.security.audioOutputEnabled = false
+    silent.security.microphoneEnabled = false
+    let silentConfig = try store.create(silent)
+
+    let silentVZ = try buildForTest(silentConfig, store: store)
+    #expect(silentVZ.audioDevices.isEmpty)
   }
 
   @Test func optInSharedFolderAttachesVirtioFSReadOnly() throws {
@@ -276,5 +317,184 @@ struct VZConfigBuilderTests {
     runtime.setStateForTesting(.paused)
     try await runtime.forceStop()
     #expect(runtime.state == .stopped)
+  }
+
+  @Test func microphoneAuthorizerDecisions() async throws {
+    let requestCount = Mutex(0)
+    let bump: @Sendable () -> Void = {
+      requestCount.withLock { $0 += 1 }
+    }
+
+    // Already authorized succeeds without prompting.
+    let authorized = MicrophoneAuthorizer(
+      status: { .authorized },
+      request: {
+        bump()
+        return false
+      }
+    )
+    try await authorized.ensureAuthorized()
+    #expect(requestCount.withLock { $0 } == 0)
+
+    // Undetermined prompts once and succeeds when granted.
+    let granted = MicrophoneAuthorizer(
+      status: { .notDetermined },
+      request: {
+        bump()
+        return true
+      }
+    )
+    try await granted.ensureAuthorized()
+    #expect(requestCount.withLock { $0 } == 1)
+
+    // Undetermined prompts once and throws when refused.
+    let refused = MicrophoneAuthorizer(
+      status: { .notDetermined },
+      request: {
+        bump()
+        return false
+      }
+    )
+    do {
+      try await refused.ensureAuthorized()
+      Issue.record("Expected refused microphone prompt to throw")
+    } catch VetroError.operation(let message) {
+      #expect(message.contains("System Settings"))
+    }
+    #expect(requestCount.withLock { $0 } == 2)
+
+    // Previously denied fails without prompting again.
+    let denied = MicrophoneAuthorizer(
+      status: { .denied },
+      request: {
+        bump()
+        return true
+      }
+    )
+    do {
+      try await denied.ensureAuthorized()
+      Issue.record("Expected denied microphone access to throw")
+    } catch VetroError.operation(let message) {
+      #expect(message.contains("Microphone"))
+    }
+    #expect(requestCount.withLock { $0 } == 2)
+
+    // Restricted fails without prompting.
+    let restricted = MicrophoneAuthorizer(
+      status: { .restricted },
+      request: {
+        bump()
+        return true
+      }
+    )
+    do {
+      try await restricted.ensureAuthorized()
+      Issue.record("Expected restricted microphone access to throw")
+    } catch VetroError.operation(let message) {
+      #expect(message.contains("restricted"))
+    }
+    #expect(requestCount.withLock { $0 } == 2)
+  }
+
+  @Test
+  @MainActor
+  func startChecksMicrophoneAccessAndPreservesSavedStateOnDenial() async throws
+  {
+    let (tempDir, store) = makeTempStore()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    // With microphone OFF, start() never touches the microphone authorizer.
+    let statusCalls = Mutex(0)
+    let defaultCfg = try store.create(VMConfig.makeDefault(name: "No Mic VM"))
+    let noMicRuntime = VMRuntime(
+      config: defaultCfg,
+      store: store,
+      microphoneAuthorizer: MicrophoneAuthorizer(
+        status: {
+          statusCalls.withLock { $0 += 1 }
+          return .denied
+        },
+        request: { false }
+      )
+    )
+    do {
+      try await noMicRuntime.start()
+      Issue.record("Expected unsigned test start to fail validation")
+    } catch {
+      #expect(statusCalls.withLock { $0 } == 0)
+    }
+
+    // With microphone ON and a saved state, denial preserves the saved memory,
+    // leaves the VM in .saved, and releases the VM lock.
+    var micInput = VMConfig.makeDefault(name: "Mic Saved VM")
+    micInput.security.microphoneEnabled = true
+    let micCfg = try store.create(micInput)
+    try Data("saved".utf8).write(to: store.savedStateURL(for: micCfg.id))
+
+    let micRuntime = VMRuntime(
+      config: micCfg,
+      store: store,
+      microphoneAuthorizer: MicrophoneAuthorizer(
+        status: { .denied },
+        request: { false }
+      )
+    )
+    #expect(micRuntime.state == .saved)
+    do {
+      try await micRuntime.start()
+      Issue.record("Expected denied microphone access to block start")
+    } catch VetroError.operation(let message) {
+      #expect(message.contains("Microphone"))
+    }
+    #expect(micRuntime.state == .saved)
+    #expect(store.hasSavedState(id: micCfg.id))
+    #expect(!VMLock.isLocked(for: store.vmDirectory(for: micCfg.id)))
+  }
+
+  @Test
+  @MainActor
+  func forceStopWhileAwaitingMicrophonePromptAbortsStart() async throws {
+    let (tempDir, store) = makeTempStore()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    var micInput = VMConfig.makeDefault(name: "Cancelled Mic VM")
+    micInput.security.microphoneEnabled = true
+    let micCfg = try store.create(micInput)
+
+    let promptEntered = AsyncStream.makeStream(of: Void.self)
+    let promptGate = AsyncStream.makeStream(of: Bool.self)
+
+    let runtime = VMRuntime(
+      config: micCfg,
+      store: store,
+      microphoneAuthorizer: MicrophoneAuthorizer(
+        status: { .notDetermined },
+        request: {
+          promptEntered.continuation.yield()
+          for await granted in promptGate.stream {
+            return granted
+          }
+          return false
+        }
+      )
+    )
+
+    let startTask = Task { @MainActor in
+      try await runtime.start()
+    }
+    for await _ in promptEntered.stream { break }
+    #expect(runtime.state == .starting)
+
+    try await runtime.forceStop()
+    #expect(runtime.state == .stopped)
+    #expect(!VMLock.isLocked(for: store.vmDirectory(for: micCfg.id)))
+
+    promptGate.continuation.yield(true)
+    promptGate.continuation.finish()
+    try await startTask.value
+
+    #expect(runtime.state == .stopped)
+    #expect(runtime.virtualMachine == nil)
+    #expect(!VMLock.isLocked(for: store.vmDirectory(for: micCfg.id)))
   }
 }

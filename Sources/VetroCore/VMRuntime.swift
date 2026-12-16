@@ -1,7 +1,59 @@
+import AVFoundation
 import Darwin
 import Foundation
 import Observation
 import Virtualization
+
+internal enum MicrophoneAccessStatus: Sendable, Equatable {
+  case authorized
+  case notDetermined
+  case denied
+  case restricted
+}
+
+internal struct MicrophoneAuthorizer: Sendable {
+  var status: @Sendable () -> MicrophoneAccessStatus
+  var request: @Sendable () async -> Bool
+
+  static let live = MicrophoneAuthorizer(
+    status: {
+      switch AVCaptureDevice.authorizationStatus(for: .audio) {
+      case .authorized: .authorized
+      case .notDetermined: .notDetermined
+      case .denied: .denied
+      case .restricted: .restricted
+      @unknown default: .denied
+      }
+    },
+    request: {
+      await AVCaptureDevice.requestAccess(for: .audio)
+    }
+  )
+
+  func ensureAuthorized() async throws {
+    switch status() {
+    case .authorized:
+      return
+    case .notDetermined:
+      if await request() { return }
+      throw Self.deniedError
+    case .denied:
+      throw Self.deniedError
+    case .restricted:
+      throw VetroError.operation(
+        "Microphone access is restricted on this Mac. "
+          + "Disable Microphone in machine Settings to start without it."
+      )
+    }
+  }
+
+  private static let deniedError = VetroError.operation(
+    "Microphone access was denied. Enable Vetro in "
+      + "System Settings → Privacy & Security → Microphone "
+      + "(after updating Vetro, toggle it off and on again), "
+      + "or disable Microphone in machine Settings."
+  )
+}
 
 /// Observable lifecycle controller for a single virtual machine.
 @MainActor
@@ -19,6 +71,7 @@ public final class VMRuntime: NSObject, Identifiable {
   public private(set) var canSaveState: Bool = false
 
   private let store: VMStore
+  private let microphoneAuthorizer: MicrophoneAuthorizer
   @ObservationIgnored private var shutdownHintTask: Task<Void, Never>?
   @ObservationIgnored private var vmLock: VMLock?
   @ObservationIgnored private var ipRefreshTask: Task<Void, Never>?
@@ -83,10 +136,19 @@ public final class VMRuntime: NSObject, Identifiable {
     }
   }
 
-  public init(config: VMConfig, store: VMStore) {
+  public convenience init(config: VMConfig, store: VMStore) {
+    self.init(config: config, store: store, microphoneAuthorizer: .live)
+  }
+
+  internal init(
+    config: VMConfig,
+    store: VMStore,
+    microphoneAuthorizer: MicrophoneAuthorizer
+  ) {
     self.id = config.id
     self.config = config
     self.store = store
+    self.microphoneAuthorizer = microphoneAuthorizer
     super.init()
     if store.hasSavedState(id: id) { state = .saved }
   }
@@ -117,12 +179,15 @@ public final class VMRuntime: NSObject, Identifiable {
     ipRefreshTask = nil
     clearShutdownRequested()
     canSaveState = false
+    vmLock = acquired
     state = restoring ? .resuming : .starting
 
     var console: SerialConsole?
-    let lock: VMLock = acquired
-    var startedVM: VZVirtualMachine?
     do {
+      if config.security.microphoneEnabled {
+        try await microphoneAuthorizer.ensureAuthorized()
+        guard self.vmLock === acquired else { return }
+      }
       let created = try SerialConsole()
       console = created
       let vzConfig = try VZConfigBuilder.build(
@@ -133,16 +198,14 @@ public final class VMRuntime: NSObject, Identifiable {
       canSaveState = (try? vzConfig.validateSaveRestoreSupport()) != nil
       let vm = VZVirtualMachine(configuration: vzConfig)
       vm.delegate = self
-      vmLock = acquired
       serialConsole = created
       virtualMachine = vm
-      startedVM = vm
       if restoring {
         try await restoreSavedState(into: vm)
       } else {
         try await vm.start()
       }
-      guard self.virtualMachine === vm else { return }
+      guard self.vmLock === acquired, self.virtualMachine === vm else { return }
       state = .running
 
       var updated = config
@@ -153,21 +216,18 @@ public final class VMRuntime: NSObject, Identifiable {
       }
       scheduleIPRefresh()
     } catch {
-      let stillOwnsAttempt =
-        startedVM == nil || self.virtualMachine === startedVM
-      if stillOwnsAttempt {
+      if self.vmLock === acquired {
         // Failing before the saved memory was used leaves it valid, so the
         // machine stays Paused and can be resumed (or force-stopped).
         let stillSaved = restoring && store.hasSavedState(id: id)
         console?.close()
-        lock.release()
         teardown(
           state: stillSaved ? .saved : .error,
           error: error.localizedDescription
         )
       } else {
         if serialConsole !== console { console?.close() }
-        if vmLock !== lock { lock.release() }
+        acquired.release()
       }
       throw error
     }

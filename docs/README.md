@@ -76,6 +76,23 @@ sudo mount -t virtiofs vetro /mnt/vetro
 vetro /mnt/vetro virtiofs defaults,nofail 0 0
 ```
 
+## Microphone Input
+
+* Stop the VM and enable **Settings → Sound → Microphone**, or run
+  `vetro set <vm> --mic`.
+* Vetro requests macOS microphone permission when starting a machine with
+  microphone input enabled. Because Vetro is ad-hoc signed, updating the app
+  changes its code signature and macOS can silently revoke the previous grant;
+  toggle Vetro off and back on in **System Settings → Privacy & Security →
+  Microphone**, or reset it once with:
+
+```bash
+tccutil reset Microphone io.github.ziggy42.vetro
+```
+
+* If the guest sees the input device but records silence, check that capture is
+  unmuted in the guest (for example via `wpctl status` or `alsamixer`).
+
 ## Installer ISO
 
 Vetro inspects ISO 9660 headers and warns upfront if an image is `x86_64` or

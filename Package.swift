@@ -25,7 +25,8 @@ let package = Package(
     .target(
       name: "VetroCore",
       linkerSettings: [
-        .linkedFramework("Virtualization")
+        .linkedFramework("AVFoundation"),
+        .linkedFramework("Virtualization"),
       ]
     ),
     .executableTarget(
