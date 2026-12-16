@@ -3,7 +3,7 @@ import Virtualization
 
 /// Single source of truth for the Vetro release version.
 public enum VetroVersion: Sendable {
-  public static let current = "0.0.2"
+  public static let current = "0.0.3"
 
   public static var docsURL: String {
     "https://github.com/ziggy42/vetro/blob/v\(current)/docs/README.md"

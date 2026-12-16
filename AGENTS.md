@@ -2,7 +2,8 @@
 
 ## Architecture & Zero-Dependency Rule
 - Pure Swift targeting macOS 26+ (Tahoe) on Apple Silicon (`arm64`), using only
-  Apple system frameworks (`Virtualization`, `SwiftUI`, `AppKit`, `Foundation`).
+  Apple system frameworks (`Virtualization`, `SwiftUI`, `AppKit`, `Foundation`,
+  `AVFoundation`).
 - Zero external SwiftPM packages and zero third-party tools or binaries.
 - Targets: `VetroCore` (virtualization, storage, security validation, ISO
   inspection, DHCP/ARP resolver, PTY serial console, Unix-socket IPC),

@@ -38,7 +38,7 @@ $ vetro shell 🤖
 
 Add `--json` to any command for machine-readable output. Run `vetro --help`
 for everything else, and see the [guest guide](docs/README.md) for serial
-console tips.
+console, clipboard, shared folders, and mic setup.
 
 ## License
 
