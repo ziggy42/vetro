@@ -1,11 +1,15 @@
 # Vetro
 
-A macOS app to run ARM64 Linux virtual machines. Includes a CLI designed for
-humans and agents.
+Run Linux VMs on macOS, as simple as possible.
 
-No dependencies, no background daemons, ~2 MB download, pure Swift, built
-directly on Apple's
-[Virtualization framework](https://developer.apple.com/documentation/virtualization).
+* built directly on Apple's [Virtualization framework](https://developer.apple.com/documentation/virtualization)
+* includes a CLI designed for humans and agents
+* no dependencies
+* no background daemons
+* ~2 MB download
+* Apple Silicon and macOS 26+ only
+
+This is feature complete, for me. If you need more, fork it.
 
 ![Vetro Manager and a running ARM64 Ubuntu desktop](docs/images/hero.png)
 
@@ -30,6 +34,7 @@ Commands:
   list                               List all virtual machines
   info <name|emoji|id>               Show details for a machine
   create <name> --iso <path>         Create a new machine
+  clone <name|emoji|id> [--name <n>] Instantly copy a stopped machine
   set <name|emoji|id> [options]      Update a machine's settings
   start <name|emoji|id>              Start in Vetro.app (launches if needed)
   shell <name|emoji|id>              Attach native terminal to VM console
