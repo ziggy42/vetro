@@ -73,24 +73,6 @@ enum VetroTheme {
   }
 }
 
-extension VMSecurityConfig {
-  /// Human-readable host-sharing flags shown on Manager rows and summaries.
-  var hostSharingLabels: [String] {
-    var parts: [String] = []
-    if clipboardSharing {
-      parts.append("Clipboard on")
-    }
-    if hasSharedFolders {
-      let count = sharedFolders.count
-      parts.append(count == 1 ? "Shared folder" : "\(count) shared folders")
-    }
-    if microphoneEnabled {
-      parts.append("Mic on")
-    }
-    return parts
-  }
-}
-
 extension Binding where Value == Bool {
   /// Projects an optional binding to a presentation boolean that clears to nil.
   @MainActor

@@ -79,7 +79,7 @@ struct VMRowView: View {
 
         HStack(spacing: 5.5) {
           StatusDot(state: vm.state)
-          Text(statusLineText)
+          Text(vm.state.displayName)
             .font(.system(size: 11.5))
             .foregroundStyle(.secondary)
             .lineLimit(1)
@@ -226,12 +226,6 @@ struct VMRowView: View {
     .disabled(vm.state.isTransitioning)
     .opacity(vm.state.isTransitioning ? 0.65 : 1.0)
     .animation(.easeOut(duration: 0.12), value: isProminent)
-  }
-
-  /// Displays human status plus only opted-in host-sharing badges.
-  private var statusLineText: String {
-    ([vm.state.displayName] + vm.config.security.hostSharingLabels)
-      .joined(separator: " · ")
   }
 
   private var primaryActionLabel: String {
